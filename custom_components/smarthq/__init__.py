@@ -319,6 +319,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             lines.append(_diagnose_service_details(coord_svcs_raw, domain_contains))
             lines.append("---\n")
 
+        from .diagnostics import entity_ids_by_service  # Lazy import
+
+        entity_ids = entity_ids_by_service(hass, entry, target_did, list(services))
         for sid, st in services.items():
             if not isinstance(st, dict):
                 continue
@@ -330,9 +333,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             state_keys = {k: v for k, v in st.items() if k not in meta}
             lines.append(
                 f"[{sid[:12]}]\n"
-                f"  type   : {stype}\n"
-                f"  domain : {dom}\n"
-                f"  state  : {state_keys}\n"
+                f"  type     : {stype}\n"
+                f"  domain   : {dom}\n"
+                f"  device   : {st.get('serviceDeviceType') or ''}\n"
+                f"  state    : {state_keys}\n"
+                f"  entities : {', '.join(entity_ids.get(sid) or []) or '(none)'}\n"
             )
 
         nick = (dev.get("info") or {}).get("nickname") or "?"

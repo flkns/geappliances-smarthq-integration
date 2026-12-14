@@ -286,8 +286,13 @@ The `smarthq_alert` event on the Home Assistant event bus is still sent too, inc
 
 ## Debugging
 
+### Download Diagnostics
+**Settings** → **Devices & services** → **SmartHQ** → ⋮ → **Download diagnostics** saves a JSON file covering every appliance; the same menu on a device page saves one appliance. For each appliance it lists every service the v2 API publishes (type, domain, service device type, supported commands, config and current state) with the entities created from it, then `services_without_entities`: the services the integration does not turn into entities yet. Attach the file when you ask for support for a feature.
+
+Serial numbers, MAC and e-mail addresses, tokens and long IDs are replaced with `**REDACTED**`, and the OAuth tokens are left out. Read the file before you share it.
+
 ### Debug Services
-- `smarthq.diagnose`: Dump all services and state for a specific device as a persistent notification. Call it without `device_id` to list your devices; add `domain_contains` (for example `door`, `cooking` or `dishwasher`) to also list those services' config and supported commands. This shows exactly what your model publishes through the v2 API.
+- `smarthq.diagnose`: Dump all services and state for a specific device as a persistent notification, with each service's device type and the entities made from it. Call it without `device_id` to list your devices; add `domain_contains` (for example `door`, `cooking` or `dishwasher`) to also list those services' config and supported commands. This shows exactly what your model publishes through the v2 API.
 - `smarthq.dump`: Dump full cached device data to HA logs
 - `smarthq.alert_snapshot`: Show service state snapshots as persistent notifications
 
@@ -331,6 +336,7 @@ This error usually comes from the SmartHQ (GE) OAuth server, not from Home Assis
 - Restart Home Assistant after installation
 - Check logs for any error messages (**Settings** → **System** → **Logs**)
 - Use `smarthq.diagnose` service to inspect what services are detected for a device
+- **Download diagnostics** lists the services that have no entity under `services_without_entities`
 
 ### WebSocket disconnections
 - Integration automatically reconnects on connection loss (up to 3 attempts)
