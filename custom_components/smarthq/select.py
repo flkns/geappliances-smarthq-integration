@@ -24,6 +24,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix, strip_device_name, domain_words
 from .dispatcher import SIGNAL_DEVICE_UPDATED, SIGNAL_COOK_MODE_CHANGED
 from .service_registry import (
+    DISHWASHER_STATE_SERVICE,
     MODE_SERVICE,
     COOKING_MODE_SERVICE,
     COFFEEBREWER_V1_SERVICE,
@@ -830,7 +831,7 @@ class SmartHQWaterHeaterCapacitySelect(SelectEntity):
         self._device_id = device_id
         self._service_id = service_id
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Capacity"
+        self._attr_name = "Capacity"
 
         self._token_to_name: Dict[str, str] = {}
         self._name_to_token: Dict[str, str] = {}
@@ -937,7 +938,7 @@ class SmartHQCookingModeSelect(SelectEntity):
         self._service_id = service_id  # representative service id
         self._cooking_svcs = cooking_svcs  # list of svc dicts for all food domains
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Cook Mode"
+        self._attr_name = "Cook Mode"
 
         # Build options from all_domains
         self._domain_to_name: Dict[str, str] = {d: _pretty(d) for d in all_domains if d}
@@ -1175,7 +1176,7 @@ class SmartHQCookDonenessSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Doneness Level"
+        self._attr_name = "Doneness Level"
 
     def _options_for_svc(self, svc: dict) -> list[str]:
         levels = (svc.get("config") or {}).get("donenessLevelsAvailable") or []
@@ -1228,7 +1229,7 @@ class SmartHQCookOptionSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Cook Option"
+        self._attr_name = "Cook Option"
 
     @property
     def available(self) -> bool:
@@ -1293,7 +1294,7 @@ class SmartHQCookNumericOptionSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Cook Quantity"
+        self._attr_name = "Cook Quantity"
 
     def _unit_type(self, svc: dict) -> str:
         units = (svc.get("config") or {}).get("numericOptionUnits") or ""
@@ -1397,7 +1398,7 @@ class SmartHQSmokeLevelSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Smoke Level"
+        self._attr_name = "Smoke Level"
         self._attr_options = list(self._LEVEL_LABELS.values())
 
     def _svc_supports_smoke(self, svc: dict | None) -> bool:
@@ -1502,7 +1503,7 @@ class SmartHQCoffeeBrewerSelect(SelectEntity):
         self._cfg = cfg
 
         if select_type == "strength":
-            self._attr_name = f"{dev_name} Brew Strength"
+            self._attr_name = "Brew Strength"
             self._attr_icon = "mdi:coffee-maker"
             lo = int(cfg.get("strengthMinimum") if cfg.get("strengthMinimum") is not None else 0)
             hi = int(cfg.get("strengthMaximum") if cfg.get("strengthMaximum") is not None else 2)
@@ -1512,13 +1513,13 @@ class SmartHQCoffeeBrewerSelect(SelectEntity):
             self._attr_options = self._strength_labels
             self._default = self._strength_labels[len(self._strength_labels) // 2]
         elif select_type == "size_mode":
-            self._attr_name = f"{dev_name} Brew Size Mode"
+            self._attr_name = "Brew Size Mode"
             self._attr_icon = "mdi:cup-outline"
             self._size_modes = ["carafe", "single"]
             self._attr_options = ["Carafe", "Single Serve"]
             self._default = "Carafe"
         elif select_type == "size":
-            self._attr_name = f"{dev_name} Brew Size"
+            self._attr_name = "Brew Size"
             self._attr_icon = "mdi:cup"
             self._size_modes = []
             if cfg.get("volumeCarafeSupported") in COOKING_PARAM_SUPPORTED:
@@ -1529,7 +1530,7 @@ class SmartHQCoffeeBrewerSelect(SelectEntity):
                 self._size_modes = ["carafe"]
             self._default = self._size_options(self._size_modes[0])[len(self._size_options(self._size_modes[0])) // 2]
         elif select_type == "temperature":
-            self._attr_name = f"{dev_name} Brew Temperature"
+            self._attr_name = "Brew Temperature"
             self._attr_icon = "mdi:thermometer"
             f_lo = cfg.get("temperatureFahrenheitMinimum")
             f_hi = cfg.get("temperatureFahrenheitMaximum")
@@ -1543,7 +1544,7 @@ class SmartHQCoffeeBrewerSelect(SelectEntity):
             self._temp_f_values = list(range(first, last + 1, 5)) or self._TEMP_F_RANGE_DEFAULT
             self._default = self._display_temperature(self._temp_f_values[len(self._temp_f_values) // 2])
         elif select_type == "bloom":
-            self._attr_name = f"{dev_name} Bloom Time"
+            self._attr_name = "Bloom Time"
             self._attr_icon = "mdi:timer-sand"
             mins = []
             maxes = []
@@ -1557,7 +1558,7 @@ class SmartHQCoffeeBrewerSelect(SelectEntity):
             self._attr_options = ["Default"] + [f"{v}s" for v in self._bloom_values]
             self._default = "Default"
         else:  # grind
-            self._attr_name = f"{dev_name} Grind Time"
+            self._attr_name = "Grind Time"
             self._attr_icon = "mdi:coffee-outline"
             lo = int(cfg.get("grindTimeDeltaMinimum") or 0)
             hi = int(cfg.get("grindTimeDeltaMaximum") or 0)
@@ -1993,7 +1994,7 @@ class SmartHQLaundryModeSelect(SelectEntity):
         self._device_id = device_id
         self._service_id = service_id
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Laundry Cycle"
+        self._attr_name = "Cycle"
         self._all_svcs: List[dict] = all_svcs or []
 
         # Optimistic: set when user picks an option; cleared when WS confirms.
@@ -2128,7 +2129,7 @@ class SmartHQDishwasherModeSelect(SelectEntity):
         self._entry = entry
         self._client = client
         self._device_id = device_id
-        self._attr_name = f"{dev_name} Dishwasher Cycle"
+        self._attr_name = "Cycle"
         self._attr_unique_id = unique_id
 
         # Build option → (service_id, domain) map from all dishwasher.mode.v1 services
@@ -2147,12 +2148,29 @@ class SmartHQDishwasherModeSelect(SelectEntity):
         self._all_svcs = all_svcs
 
     def _get_dishwasher_state(self) -> dict:
-        """Read dishwasher.state.v1 snapshot for current mode."""
+        """The dishwasher state service, whose mode is the cycle set on the machine.
+
+        Other services carry a mode too (temperature units, volume), so the
+        first one found is not necessarily the cycle.
+        """
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
-        for svc_state in (snap.get("services") or {}).values():
-            if isinstance(svc_state, dict) and "mode" in svc_state:
-                return svc_state
+        states = [st for st in (snap.get("services") or {}).values() if isinstance(st, dict) and st.get("mode")]
+        for st in states:
+            if str(st.get("serviceType") or "").startswith(DISHWASHER_STATE_SERVICE):
+                return st
+        # No state service: a mode that names one of the cycles
+        for st in states:
+            if _pretty(str(st["mode"])) in self._attr_options:
+                return st
         return {}
+
+    def _cycle_states(self) -> list[dict]:
+        """Live state of each cycle service; the state fetched at setup until an update arrives."""
+        services = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+        return [
+            services.get(svc.get("id") or svc.get("serviceId") or "") or svc.get("state") or {}
+            for svc in self._all_svcs
+        ]
 
     @property
     def current_option(self) -> str | None:
@@ -2165,12 +2183,11 @@ class SmartHQDishwasherModeSelect(SelectEntity):
 
     @property
     def available(self) -> bool:
-        st = _dev_payload(self.hass, self._entry, self._device_id)
-        disabled = any(
-            (s.get("state") or {}).get("disabled", False)
-            for s in self._all_svcs
-        )
-        return bool(self._attr_options) and not disabled
+        # Unavailable only while every cycle is disabled. The services fetched
+        # at setup are not updated, so a dishwasher that was locked then
+        # stayed unavailable until Home Assistant restarted.
+        states = self._cycle_states()
+        return bool(self._attr_options) and not all(st.get("disabled", False) for st in states)
 
     @property
     def device_info(self):
@@ -2349,7 +2366,7 @@ class SmartHQDishdrawerModeLegacyCycleSelect(SelectEntity):
         self._client = client
         self._device_id = device_id
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Dishdrawer Cycle"
+        self._attr_name = "Dishdrawer Cycle"
         self._all_svcs = all_svcs
 
         # domain → service_id map for sending the correct command
@@ -2470,7 +2487,7 @@ class SmartHQDishdrawerModeLegacyOptionSelect(SelectEntity):
         self._service_id = service_id
         self._all_svcs = all_svcs
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Dishdrawer Option"
+        self._attr_name = "Dishdrawer Option"
 
         self._token_to_label: Dict[str, str] = {}
         self._label_to_token: Dict[str, str] = {}
@@ -2546,7 +2563,7 @@ class SmartHQDishwasherFavoritesSelect(SelectEntity):
         self._device_id = device_id
         self._service_id = service_id
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Dishwasher Favorite Mode"
+        self._attr_name = "Favorite Mode"
 
         self._token_to_name: Dict[str, str] = {}
         self._name_to_token: Dict[str, str] = {}
@@ -2657,7 +2674,7 @@ class SmartHQCookTargetMethodSelect(SelectEntity):
         self._entry = entry
         self._device_id = device_id
         self._attr_unique_id = unique_id
-        self._attr_name = f"{dev_name} Cook Target Method"
+        self._attr_name = "Cook Target Method"
         self._attr_options = self._OPTIONS
 
     def _pending(self) -> dict:
@@ -2821,10 +2838,10 @@ class SmartHQSmokerTempSelect(_SmartHQSmokerTempSelectBase):
                  cooking_svcs: list | None = None) -> None:
         super().__init__(hass, entry, device_id, dev_name, unique_id, min_f, max_f, cooking_svcs)
         if is_smoker:
-            self._attr_name = f"{dev_name} Smoker Temp"
+            self._attr_name = "Smoker Temp"
             self._attr_icon = "mdi:thermometer"
         else:
-            self._attr_name = f"{dev_name} Cook Temperature"
+            self._attr_name = "Cook Temperature"
             self._attr_icon = "mdi:thermometer"
 
     @property
@@ -2860,7 +2877,7 @@ class SmartHQProbeTargetSelect(_SmartHQSmokerTempSelectBase):
     def __init__(self, hass, entry, device_id: str, dev_name: str, unique_id: str,
                  min_f: float, max_f: float) -> None:
         super().__init__(hass, entry, device_id, dev_name, unique_id, min_f, max_f)
-        self._attr_name = f"{dev_name} Probe Target"
+        self._attr_name = "Probe Target"
         self._attr_icon = "mdi:thermometer-probe"
 
     @property
@@ -2910,7 +2927,7 @@ class SmartHQCookTimeHoursSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Cook Time Hours"
+        self._attr_name = "Cook Time Hours"
         self._attr_options = [f"{h} h" for h in range(17)]
 
     @property
@@ -2960,7 +2977,7 @@ class SmartHQCookTimeMinutesSelect(_SmartHQCookParamSelectBase):
 
     def __init__(self, hass, entry, device_id, dev_name, cooking_svcs, unique_id):
         super().__init__(hass, entry, device_id, dev_name, cooking_svcs, unique_id)
-        self._attr_name = f"{dev_name} Cook Time Minutes"
+        self._attr_name = "Cook Time Minutes"
         self._attr_options = self._MINUTE_OPTS
 
     @property
@@ -3111,7 +3128,7 @@ class SmartHQAutoWarmHoursSelect(_SmartHQAutoWarmSelectBase):
     def __init__(self, hass, entry, device_id: str, service_id: str,
                  dev_name: str, max_minutes: int, unique_id: str) -> None:
         super().__init__(hass, entry, device_id, service_id, dev_name, unique_id)
-        self._attr_name = f"{dev_name} Keep Warm Time Hours"
+        self._attr_name = "Keep Warm Time Hours"
         max_h = max(1, max_minutes // 60)
         self._attr_options = [f"{h} h" for h in range(max_h + 1)]
 
@@ -3143,7 +3160,7 @@ class SmartHQAutoWarmMinutesSelect(_SmartHQAutoWarmSelectBase):
     def __init__(self, hass, entry, device_id: str, service_id: str,
                  dev_name: str, unique_id: str) -> None:
         super().__init__(hass, entry, device_id, service_id, dev_name, unique_id)
-        self._attr_name = f"{dev_name} Keep Warm Time Minutes"
+        self._attr_name = "Keep Warm Time Minutes"
         self._attr_options = self._OPTS
 
     @property

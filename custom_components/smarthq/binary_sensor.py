@@ -46,6 +46,11 @@ from .service_registry import (
     DISHWASHER_CUSTOM_CYCLE_SERVICE,
     COFFEEBREWER_V2_SERVICE,
     COMMON_ALERTS,
+    ALERT_PREFIX,
+    DISHWASHER_CYCLE_ALERTS,
+    END_OF_CYCLE_ALERT,
+    PAUSED_CYCLE_ALERT,
+    dishwasher_is_idle,
     make_unique_id,
     get_service_mapping,
     is_platform_mapped,
@@ -184,6 +189,15 @@ def _iter_alert_tokens(hass: HomeAssistant, entry: ConfigEntry, did: str) -> Ite
             yield token
 
 
+def _dishwasher_states(hass: HomeAssistant, entry: ConfigEntry, did: str) -> List[Dict[str, Any]]:
+    """Snapshot states of a device's dishwasher state services (empty for other appliances)."""
+    snap = (_store(hass, entry).get(did) or {}).get("snapshot") or {}
+    return [
+        st for st in (snap.get("services") or {}).values()
+        if isinstance(st, dict) and str(st.get("serviceType") or "").startswith(DISHWASHER_STATE_SERVICE)
+    ]
+
+
 def _registered_alert_tokens(hass: HomeAssistant, entry: ConfigEntry, did: str) -> Iterable[str]:
     """Alert tokens whose entities exist in the registry; the WS store is empty after a restart."""
     prefix = f"{DOMAIN}:{did}:alert:"
@@ -233,7 +247,12 @@ async def async_setup_entry(
     #    startup — before any WS alert message is received — so automations
     #    can reference them reliably.
     for did in _known_devices(hass, entry):
-        for token in COMMON_ALERTS:
+        tokens = list(COMMON_ALERTS)
+        # A dishwasher's paused and complete alerts exist from the start, so
+        # automations can use them before the first cycle ends.
+        if _dishwasher_states(hass, entry, did):
+            tokens.extend(DISHWASHER_CYCLE_ALERTS)
+        for token in tokens:
             uid = f"{DOMAIN}:{did}:alert:{token}"
             if uid in created:
                 continue
@@ -257,6 +276,9 @@ async def async_setup_entry(
     # 2) Coordinator-based sensors: firmware / door / filter
     bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
     coordinator = bucket.get("coordinator")
+    # device_id -> door service ids, checked again on updates for doors that
+    # report their flag only later
+    door_services: Dict[str, List[str]] = {}
     if coordinator and coordinator.data:
         coord_entities: List[BinarySensorEntity] = []
 
@@ -327,6 +349,10 @@ async def async_setup_entry(
                         coord_entities.append(
                             SmartHQDoorBinarySensor(hass, entry, device_id, service_id, label, uid)
                         )
+                    door_services.setdefault(device_id, []).append(service_id)
+                    coord_entities.extend(_new_door_flag_sensors(
+                        hass, entry, device_id, service_id, svc.get("state") or {}, created,
+                    ))
 
                 elif stype == FILTER_SERVICE:
                     uid = make_unique_id(device_id, service_id, "filter")
@@ -405,24 +431,33 @@ async def async_setup_entry(
 
     @callback
     def _on_device_update() -> None:
-        """Handle device update signal to discover new alerts."""
+        """Handle device update signal to discover new alerts and doors."""
         for device_id in _known_devices(hass, entry):
-            new_list: List[SmartHQAlertBinarySensor] = []
+            new_list: List[BinarySensorEntity] = []
             for token in _iter_alert_tokens(hass, entry, device_id):
                 uid = f"{DOMAIN}:{device_id}:alert:{token}"
                 if uid in created:
                     continue
                 created.add(uid)
                 new_list.append(SmartHQAlertBinarySensor(hass, entry, device_id, token))
+            snap_services = (
+                ((_store(hass, entry).get(device_id) or {}).get("snapshot") or {}).get("services") or {}
+            )
+            for service_id in door_services.get(device_id, []):
+                new_list.extend(_new_door_flag_sensors(
+                    hass, entry, device_id, service_id, snap_services.get(service_id) or {}, created,
+                ))
             if new_list:
-                _LOGGER.debug("[ALERT_ENTITIES] add %d for %s", len(new_list), device_id[:8])
+                _LOGGER.debug("[BINARY_SENSOR] add %d for %s", len(new_list), device_id[:8])
                 async_add_entities(new_list)
 
     for device_id in _known_devices(hass, entry):
-        async_dispatcher_connect(
-            hass,
-            SIGNAL_DEVICE_UPDATED.format(device_id=device_id),
-            _on_device_update,
+        entry.async_on_unload(
+            async_dispatcher_connect(
+                hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=device_id),
+                _on_device_update,
+            )
         )
 
 
@@ -434,6 +469,11 @@ _ALERT_NAMES: dict[str, str] = {
     "door.alarm.freezer": "Freezer Door Alarm",
     "left.door.alarm.freshfood": "Fresh Food Left Door Alarm",
     "right.door.alarm.freshfood": "Fresh Food Right Door Alarm",
+    "right.doorindoor.alarm.freshfood": "Door-in-Door Alarm",
+    "door.alarm.convertiblecompartment": "Convertible Drawer Door Alarm",
+    "icemaker.full.freshfood": "Fresh Food Ice Maker Full",
+    "pausedcycle": "Paused Cycle",
+    "endofcycle": "Cycle Complete",
     "ota.update": "Firmware Update",
     "ota.update.critical": "Critical Firmware Update",
 }
@@ -449,7 +489,7 @@ _ALERT_WORDS: dict[str, str] = {
 
 
 def _alert_name(token: str) -> str:
-    code = token.replace("cloud.smarthq.alert.", "")
+    code = token.replace(ALERT_PREFIX, "")
     if code in _ALERT_NAMES:
         return _ALERT_NAMES[code]
     return " ".join(_ALERT_WORDS.get(part, part.replace("_", " ").title()) for part in code.split("."))
@@ -457,6 +497,7 @@ def _alert_name(token: str) -> str:
 
 class SmartHQAlertBinarySensor(BinarySensorEntity):
     _attr_should_poll = False
+    _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -468,6 +509,11 @@ class SmartHQAlertBinarySensor(BinarySensorEntity):
         # The whole alert code, not its last word: "door.open.freezer" and
         # "door.alarm.freezer" must not both become "Alert: Freezer".
         self._attr_name = f"Alert: {_alert_name(token)}"
+        if token == END_OF_CYCLE_ALERT:
+            # A finished cycle is news, not a fault.
+            self._attr_name = _alert_name(token)
+            self._attr_device_class = None
+            self._attr_icon = "mdi:check-circle-outline"
         self._attr_unique_id = f"{DOMAIN}:{device_id}:alert:{token}"
 
     def _get_alert(self) -> dict:
@@ -485,16 +531,26 @@ class SmartHQAlertBinarySensor(BinarySensorEntity):
         if a:
             return True
         # No message yet: common alerts stay off, others are unknown rather than assumed cleared.
-        return False if self._token in COMMON_ALERTS else None
+        if self._token in COMMON_ALERTS:
+            return False
+        # An idle dishwasher is not paused, whatever happened before the restart.
+        if self._token == PAUSED_CYCLE_ALERT and any(
+            dishwasher_is_idle(st) for st in _dishwasher_states(self.hass, self._entry, self._device_id)
+        ):
+            return False
+        return None
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
         a = self._get_alert()
-        return {
+        attrs = {
             "token": self._token,
             "last_ts": a.get("last_ts"),
             "message": a.get("message"),
         }
+        if a.get("cleared_by"):
+            attrs["cleared_by"] = a["cleared_by"]
+        return attrs
 
     @property
     def device_info(self):
@@ -529,6 +585,7 @@ class SmartHQDoorBinarySensor(BinarySensorEntity):
     """Binary sensor for door open/close state (door service)."""
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.DOOR
 
     def __init__(
@@ -602,6 +659,112 @@ class SmartHQDoorBinarySensor(BinarySensorEntity):
         self.async_write_ha_state()
 
 
+# Names for the per-door flags of a multi-door refrigerator (#77). The alarm
+# each door raises when held open names its compartment (#76).
+_DOOR_FLAG_NAMES: dict[str, str] = {
+    "topLeftOpen": "Fresh Food Left Door",
+    "topRightOpen": "Fresh Food Right Door",
+    "topRightDoorInDoorOpen": "Door-in-Door",
+    "middleOpen": "Convertible Drawer",
+    "bottomOpen": "Freezer Door",
+}
+
+
+def _door_flag_name(flag: str) -> str:
+    """Readable name of a door flag; unknown ones are spelled out ("upperOpen" → "Upper Door")."""
+    if flag in _DOOR_FLAG_NAMES:
+        return _DOOR_FLAG_NAMES[flag]
+    words = _camel_to_words(flag[: -len("Open")]).title()
+    return words if words.endswith("Door") else f"{words} Door".strip()
+
+
+def _new_door_flag_sensors(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    device_id: str,
+    service_id: str,
+    state: Dict[str, Any],
+    created: set[str],
+) -> List["SmartHQDoorFlagBinarySensor"]:
+    """One door sensor per door flag in a door service's state, skipping those already made.
+
+    A service with a single flag gets none: its door sensor already is that door.
+    """
+    result: List[SmartHQDoorFlagBinarySensor] = []
+    flags = _door_flags(state)
+    if len(flags) < 2:
+        return result
+    for flag in flags:
+        uid = make_unique_id(device_id, service_id, f"door_{flag}")
+        if uid in created:
+            continue
+        created.add(uid)
+        result.append(SmartHQDoorFlagBinarySensor(hass, entry, device_id, service_id, flag, uid))
+    return result
+
+
+class SmartHQDoorFlagBinarySensor(BinarySensorEntity):
+    """One door of a multi-door appliance, from its flag in the door service.
+
+    The door service of a 4-door refrigerator reports each door separately
+    (topLeftOpen, bottomOpen, …); SmartHQDoorBinarySensor shows whether any
+    is open, this shows one.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_device_class = BinarySensorDeviceClass.DOOR
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        device_id: str,
+        service_id: str,
+        flag: str,
+        unique_id: str,
+    ) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        self._service_id = service_id
+        self._flag = flag
+        self._attr_name = _door_flag_name(flag)
+        self._attr_unique_id = unique_id
+
+    def _get_state(self) -> dict:
+        store = _store(self.hass, self._entry)
+        snap = (store.get(self._device_id) or {}).get("snapshot") or {}
+        return (snap.get("services") or {}).get(self._service_id) or {}
+
+    @property
+    def is_on(self) -> bool | None:
+        value = self._get_state().get(self._flag)
+        return value if isinstance(value, bool) else None
+
+    @property
+    def available(self) -> bool:
+        return isinstance(self._get_state().get(self._flag), bool)
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
+        self.async_write_ha_state()
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+
 class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
     """Diagnostic binary sensor for a read-only toggle service (e.g. filter status).
 
@@ -612,6 +775,7 @@ class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
     """
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -667,6 +831,7 @@ class SmartHQFilterBinarySensor(BinarySensorEntity):
     """Binary sensor that is ON when a filter needs replacement (filter.v1 service)."""
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 

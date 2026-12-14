@@ -71,6 +71,25 @@ def _device_info_for(hass, entry, device_id):
         "sw_version": sw_version,
     }
 
+# Words in a serviceDeviceType of an appliance (or part) without a cooking
+# cavity: a light there is not a "Cavity Light".
+_NON_CAVITY_SDEV_WORDS = (
+    "refrigerator", "freezer", "icemaker", "dispenser", "dishwasher", "dishdrawer",
+    "washer", "dryer", "laundry", "hood", "beverage", "wine",
+)
+
+
+def _light_label(dom: str, sdev: str) -> str:
+    """Name of a light toggle: the oven's cavity light, or the part it lights."""
+    low = sdev.lower()
+    if "cavity" in dom.lower() or not any(word in low for word in _NON_CAVITY_SDEV_WORDS):
+        return "Cavity Light"
+    prefix = sdev_prefix(sdev)
+    if not prefix:
+        return "Light"
+    return prefix if prefix.lower().endswith("light") else f"{prefix} Light"
+
+
 def _label_for_toggle(dom, sdev: str = ""):
     d = dom.lower()
     if "warm.auto" in d:
@@ -78,7 +97,7 @@ def _label_for_toggle(dom, sdev: str = ""):
     if "lock" in d or "override" in d:
         return "Control Lock", "mdi:lock"
     if "light" in d or "cavity" in d:
-        return "Cavity Light", "mdi:lightbulb"
+        return _light_label(dom, sdev), "mdi:lightbulb"
     if "smoke" in d:
         return "Clear Smoke", "mdi:smoke"
     base = dom.split(".")[-1].replace("_", " ").title() if dom else "Toggle"
@@ -88,7 +107,7 @@ def _label_for_toggle(dom, sdev: str = ""):
 def _label_for_mode_switch(dom, sdev: str = ""):
     d = dom.lower()
     if "brightness" in d or "light" in d:
-        return "Cavity Light", "mdi:lightbulb"
+        return _light_label(dom, sdev), "mdi:lightbulb"
     if "lock" in d or "override" in d:
         return "Control Lock", "mdi:lock"
     base = dom.split(".")[-1].replace("_", " ").title() if dom else "Mode"
@@ -229,6 +248,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             # Normalise all-caps titles like "BREW CYCLE STATUS" → "Brew Cycle Status"
             if title == title.upper():
                 title = title.title()
+            title = _setting_title(title)
             description = setting.get("description") or ""
             uid = make_unique_id(device_id, rule_id, "setting")
             entities.append(SmartHQSettingSwitch(
@@ -455,6 +475,18 @@ def _icon_for_setting(title: str) -> str:
     if "self clean" in t or "clean" in t:
         return "mdi:auto-fix"
     return "mdi:bell-outline"
+
+
+def _setting_title(title: str) -> str:
+    """Say that a settings rule is a notification.
+
+    These BOOLEAN rules choose which SmartHQ notifications are sent; they do not
+    control the appliance. A bare "Is On" or "Cooktop On" reads like a power
+    switch (#22), so "Is On" becomes "Is On Notification".
+    """
+    if any(word in title.lower() for word in ("notif", "alert", "reminder")):
+        return title
+    return f"{title} Notification"
 
 
 class SmartHQSettingSwitch(SwitchEntity):
