@@ -201,6 +201,30 @@ Total: **~20 entities**
 
 Total: **~15 entities**
 
+### Refrigerator (GE Profile 4-door French door with Door-in-Door, e.g. PVD28)
+Built from what a PVD28 reports in upstream [#75](https://github.com/geappliances/geappliances-smarthq-integration/pull/75), [#76](https://github.com/geappliances/geappliances-smarthq-integration/issues/76) and [#77](https://github.com/geappliances/geappliances-smarthq-integration/pull/77):
+- **Binary Sensors**: one door sensor per door (Fresh Food Left Door, Fresh Food Right Door, Door-in-Door, Convertible Drawer, Freezer Door) and one Door sensor that is on while any door is open
+- **Alerts**: Freezer Door Open, Freezer Door Alarm, Fresh Food Left/Right Door Alarm, Door-in-Door Alarm, Convertible Drawer Door Alarm, Fresh Food Ice Maker Full. GE never sends a "cleared" message for the door alarms, so each one now turns off when its door is reported closed.
+- **Sensors**: water meter in gallons (device class water, so it can be added to the Energy dashboard's water section)
+- **Switches / Selects**: whatever the model publishes: turbo cool / turbo freeze, ice maker power, Sabbath, control lock, lights, temperature setpoints, temperature units
+
+> **Water meter upgrade note:** the water meter used to have no unit. Home Assistant may raise a repair about the unit changing on its statistics; choose to delete the old statistics, which were unitless counts of fluid ounces.
+
+### Dishwasher (e.g. GE Profile PDT755)
+Each entity appears when the model publishes the service behind it.
+- **Selects**: Cycle (the cycles the dishwasher accepts remotely; shows the cycle set on the machine)
+- **Buttons**: Start Cycle, Stop Cycle, Pause Cycle (when the dishwasher accepts remote start)
+- **Sensors**: Run status, Cycle indication, Delay start, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), rinse aid status
+- **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle.
+
+### Range / Oven (e.g. GE Profile PHS930YPFS)
+The v2 API exposes little for most ranges (see [Current Limitations](#current-limitations)): typically Sabbath, control lock, temperature units, volume and the notification rules. When GE publishes cooking services for a model, the cook mode, cook temperature, cook time and Start Cooking entities appear by themselves.
+- **Notification rules** are named for what they are: "Is On Notification", "Preheat Complete Notification", "Cooktop On Notification". They choose which SmartHQ notifications are sent; they do not turn anything on.
+- **Alerts**: the cooktop-on alert is never cleared by GE; it now turns off when the range reports its cooktop off (only on models that report a cooktop status). Use the [Alert event](#alert-events) to react to every preheat, timer or cooktop alert.
+
+### Over-the-range Microwave (e.g. GE Profile PVM9005)
+Most retailer listings for the PVM9005 say it is not Wi-Fi connected. If it does appear, it gets the common entities (alerts, Alert event) plus whatever services it publishes; a vent fan or cooktop light published as a mode service appears as a select. Run `smarthq.diagnose` to see what it publishes.
+
 > **Note**: The list above reflects devices verified during development. Any other SmartHQ appliance with supported service types will also generate entities automatically.
 
 ---
@@ -217,13 +241,38 @@ Entities are created at startup by inspecting each device's **Services** list fr
 - Snapshot-based state management per service ID
 
 ### Notification / Alert Toggles
-Each device exposes a set of **notification settings** via the REST Settings API. These are surfaced as **switch entities** in the HA **Configuration** section, letting you enable or disable individual alerts (e.g. "Cycle Complete", "Door Alert") directly from Home Assistant.
+Each device exposes a set of **notification settings** via the REST Settings API. These are surfaced as **switch entities** in the HA **Configuration** section, letting you enable or disable individual alerts (e.g. "Cycle Complete Notification", "Door Alert") directly from Home Assistant. Their names end in "Notification" unless the title already says alert or notification, so a rule such as "Is On" is not mistaken for a power switch.
+
+### Alert Events
+Each appliance gets one **Alert** event entity (for example `event.dishwasher_alert`). It fires every time the appliance sends an alert: a cycle ends, a door is held open, the oven is preheated. The "Alert: …" binary sensors latch on the first alert and many are never cleared by GE; the event fires on each one, so it is the reliable trigger for automations.
+
+The event type is the alert code without `cloud.smarthq.alert.`: `endofcycle`, `pausedcycle`, `door.alarm.freezer`, `cooktop.on`. A code not seen before is learned when it first arrives. An alert the cloud resends after a reconnect does not fire twice.
+
+```yaml
+automation:
+  - alias: Dishwasher finished
+    triggers:
+      - trigger: state
+        entity_id: event.dishwasher_alert
+    conditions:
+      - condition: state
+        entity_id: event.dishwasher_alert
+        attribute: event_type
+        state: endofcycle
+    actions:
+      - action: notify.notify
+        data:
+          message: The dishwasher is done.
+```
+
+The `smarthq_alert` event on the Home Assistant event bus is still sent too, including `active: false` when an alert ends (also when it is ended by a door closing).
 
 ### Entity Platforms
 | Platform | Purpose |
 |---|---|
 | **sensor** | Status, temperatures, timers, energy, signal strength |
-| **binary_sensor** | Door open, filter status, problem alerts |
+| **binary_sensor** | Door open (one per door on multi-door refrigerators), filter status, problem alerts |
+| **event** | One Alert event per appliance, fired on every alert |
 | **switch** | On/off toggles (lock, light, smoke) + notification alert toggles |
 | **select** | Cooking/laundry modes, brew settings, temperature units |
 | **number** | Adjustable setpoints (temperature, timer, smoke level) |
@@ -238,7 +287,7 @@ Each device exposes a set of **notification settings** via the REST Settings API
 ## Debugging
 
 ### Debug Services
-- `smarthq.diagnose`: Dump all services and state for a specific device as a persistent notification
+- `smarthq.diagnose`: Dump all services and state for a specific device as a persistent notification. Call it without `device_id` to list your devices; add `domain_contains` (for example `door`, `cooking` or `dishwasher`) to also list those services' config and supported commands. This shows exactly what your model publishes through the v2 API.
 - `smarthq.dump`: Dump full cached device data to HA logs
 - `smarthq.alert_snapshot`: Show service state snapshots as persistent notifications
 

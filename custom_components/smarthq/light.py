@@ -166,7 +166,7 @@ class SmartHQColorLight(LightEntity):
         self._ws = ws
 
         self._attr_unique_id = unique_id
-        self._attr_name = f"{device_name} Color Light"
+        self._attr_name = "Color Light"
 
         # Determine supported color modes from colorSpaces
         self._attr_supported_color_modes: set[ColorMode] = set()
@@ -424,7 +424,7 @@ class SmartHQAccentLight(LightEntity):
         self._ws = ws
 
         self._attr_unique_id = unique_id
-        self._attr_name = f"{device_name} Accent Light"
+        self._attr_name = "Accent Light"
 
         # Min/max from config
         bri_min = config.get("brightnessMin", 0)

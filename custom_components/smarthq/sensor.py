@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from homeassistant.components.sensor import (
@@ -26,6 +27,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.util import dt as dt_util
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -635,16 +637,28 @@ class SmartHQSnapshotSensor(SensorEntity):
 # Helpers: map SmartHQ units → HA units / device class
 # ---------------------------------------------------------------------------
 
-def _integer_units_to_ha(int_units: str) -> tuple:
+FLUID_OUNCES_PER_GALLON = 128
+
+
+def _is_fluid_ounces(int_units: str) -> bool:
+    """True for "cloud.smarthq.type.integerunits.ounces.fluid", whose last word alone ("fluid") says nothing."""
+    return bool(int_units) and int_units.endswith("ounces.fluid")
+
+
+def _integer_units_to_ha(int_units: str, dom: str = "") -> tuple:
     """Map INTEGER_UNITS string to (ha_unit, SensorDeviceClass | None).
 
     The API sends full URIs (e.g. "cloud.smarthq.type.integerunits.percentage");
-    extract the tail token before lookup.
+    extract the tail token before lookup. A percentage is a battery level only
+    on a battery domain: a filter's life left is not a battery.
     """
+    if _is_fluid_ounces(int_units):
+        return UnitOfVolume.FLUID_OUNCES, SensorDeviceClass.VOLUME
     # Extract tail token from full URI (e.g. "cloud.smarthq.type.integerunits.kwh" → "kwh")
     key = int_units.split(".")[-1] if int_units else ""
+    if key == "percentage":
+        return PERCENTAGE, SensorDeviceClass.BATTERY if "battery" in dom.lower() else None
     _map = {
-        "percentage":           (PERCENTAGE, SensorDeviceClass.BATTERY),
         "kwh":                  (UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY),
         "watts":                (UnitOfPower.WATT, SensorDeviceClass.POWER),
         "dbm":                  ("dBm", SensorDeviceClass.SIGNAL_STRENGTH),
@@ -789,6 +803,74 @@ class SmartHQServiceSensor(SensorEntity):
     @callback
     def _signal_update(self) -> None:
         self.async_write_ha_state()
+
+
+class SmartHQCycleEndSensor(SmartHQServiceSensor):
+    """When the running cycle ends, from the seconds it has left.
+
+    A timestamp reads "in 25 minutes" on a dashboard and can trigger an
+    automation. The estimate moves only when the remaining time drifts by a
+    minute or more, so a countdown does not write a new state on every update.
+    Unknown while no cycle is counting down.
+    """
+
+    _attr_icon = "mdi:timer-check-outline"
+
+    def __init__(self, hass, entry, device_id, service_id, dev_name, label, state_key, unique_id, translation_key=None):
+        super().__init__(
+            hass, entry, device_id, service_id, dev_name, label, state_key,
+            SensorDeviceClass.TIMESTAMP, None, unique_id,
+            translation_key=translation_key,
+        )
+        self._end: Optional[datetime] = None
+
+    def _estimate(self) -> Optional[datetime]:
+        try:
+            remaining = float(self._get_state().get(self._state_key))
+        except (TypeError, ValueError):
+            return None
+        if remaining <= 0:
+            return None
+        end = (dt_util.utcnow() + timedelta(seconds=remaining)).replace(microsecond=0)
+        if self._end is not None and abs((end - self._end).total_seconds()) < 60:
+            return self._end
+        return end
+
+    @property
+    def native_value(self) -> Optional[datetime]:
+        return self._end
+
+    @callback
+    def _signal_update(self) -> None:
+        self._end = self._estimate()
+        self.async_write_ha_state()
+
+
+class SmartHQWaterMeterSensor(SmartHQServiceSensor):
+    """Water meter counting fluid ounces, reported in gallons.
+
+    Home Assistant's water sensors take gallons but not fluid ounces, and only
+    a water sensor can be added to the Energy dashboard. The count only grows,
+    so its statistics are a running total.
+    """
+
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, hass, entry, device_id, service_id, dev_name, label, unique_id, translation_key=None):
+        super().__init__(
+            hass, entry, device_id, service_id, dev_name, label, "value",
+            SensorDeviceClass.WATER, UnitOfVolume.GALLONS, unique_id,
+            translation_key=translation_key,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        )
+
+    @property
+    def native_value(self):
+        value = super().native_value
+        try:
+            return round(float(value) / FLUID_OUNCES_PER_GALLON, 4)
+        except (TypeError, ValueError):
+            return None
 
 
 class SmartHQTempSensor(SmartHQServiceSensor):
@@ -1309,7 +1391,7 @@ class _SF:
 
     key: str                                   # state_key to read from WS snapshot
     uid: str                                   # unique_id suffix
-    cls: str                                   # "L"=LaundryStateSensor "S"=ServiceSensor "T"=RawTempSensor
+    cls: str                                   # "L"=LaundryStateSensor "S"=ServiceSensor "T"=RawTempSensor "E"=CycleEndSensor
     dev_cls: Any = None                        # SensorDeviceClass.* or None
     unit: Any = None                           # unit string or None
     cat: Optional[EntityCategory] = None       # entity_category
@@ -1332,6 +1414,7 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
     CYCLETIMER_SERVICE: [
         _SF("secondsRemaining", "timer_remaining", "S", dev_cls=SensorDeviceClass.DURATION, unit="s", label="Time Remaining"),
         _SF("secondsElapsed",   "timer_elapsed",   "S", dev_cls=SensorDeviceClass.DURATION, unit="s", label="Time Elapsed"),
+        _SF("secondsRemaining", "timer_end",       "E", label="Cycle End"),
     ],
     # ── battery ────────────────────────────────────────────────────────────
     BATTERY_SERVICE: [
@@ -1649,6 +1732,11 @@ def _build_standard_sensors(
                 hass, entry, device_id, service_id, dev_name, label, f.key, f.unit, uid,
                 translation_key=_make_translation_key(label),
             )
+        elif f.cls == "E":
+            entity = SmartHQCycleEndSensor(
+                hass, entry, device_id, service_id, dev_name, label, f.key, uid,
+                translation_key=_make_translation_key(label),
+            )
         else:  # "S"
             kwargs: dict = {}
             if f.cat is not None:
@@ -1758,7 +1846,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                     int_units = cfg.get("integerUnits") or ""
                     label_base = cfg.get("label") or _camel_to_words(dom.split(".")[-1])
                     label_base = entity_label(dev_name, sdev, label_base)
-                    ha_unit, dev_class = _integer_units_to_ha(int_units)
+                    if _is_fluid_ounces(int_units) and "meter" in sdev.lower():
+                        # A refrigerator's water meter counts fluid ounces (#75).
+                        uid = make_unique_id(device_id, service_id, "integer")
+                        if uid not in existing_uids:
+                            entities.append(SmartHQWaterMeterSensor(
+                                hass, entry, device_id, service_id, dev_name, label_base, uid,
+                                translation_key=_make_translation_key(label_base),
+                            ))
+                            existing_uids.add(uid)
+                            used_pairs.add((service_id, "value"))
+                        continue
+                    ha_unit, dev_class = _integer_units_to_ha(int_units, dom)
                     # Integer services always carry a numeric value. When no unit
                     # or device class could be derived (unitless readings such as
                     # "level"/"count"/"unitless" or an absent unit), mark the

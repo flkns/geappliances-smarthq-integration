@@ -12,7 +12,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .api import SmartHQApi
 from .dispatcher import SIGNAL_DEVICE_UPDATED
-from .service_registry import POWER_USAGE_SERVICE, THERMOSTAT_SERVICE
+from .service_registry import POWER_USAGE_SERVICE, THERMOSTAT_SERVICE, alerts_ended_by
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1186,6 +1186,35 @@ class SmartHQWebsocket:
                 )
                 break
 
+    def _end_alerts(self, did: str, dev: Dict[str, Any], states: Iterable[Dict[str, Any]]) -> None:
+        """Mark active alerts inactive when a service update reports their condition is over.
+
+        GE never clears door alarms (#76), the range's cooktop-on alert (#93)
+        or a dishwasher's paused-cycle alert; see alerts_ended_by. Each ended
+        alert is announced on the bus like a cloud clear, once.
+        """
+        alerts = dev.get("alerts") or {}
+        ended: set[str] = set()
+        for state in states:
+            if isinstance(state, dict):
+                ended |= alerts_ended_by(state)
+        for alert_type in sorted(ended):
+            alert = alerts.get(alert_type)
+            if not alert or not alert.get("active"):
+                continue
+            alert["active"] = False
+            alert["cleared_by"] = "state"
+            _LOGGER.info("[ALERT] %s: %s ended by device state", did[:8], alert_type)
+            self.hass.bus.async_fire(
+                "smarthq_alert",
+                {
+                    "device_id": did,
+                    "alert_type": alert_type,
+                    "active": False,
+                    "data": {"cleared_by": "state"},
+                },
+            )
+
     async def _on_message(self, payload: Dict[str, Any]) -> None:
         """Apply events to store and notify entities."""
         kind = str(payload.get("kind") or "")
@@ -1342,7 +1371,8 @@ class SmartHQWebsocket:
                 is_clear = "clear" in kind.lower() or body.get("cleared") is True
                 
                 alerts[alert_type] = {
-                    "last_ts": body.get("timestamp") or payload.get("timestamp"),
+                    # GE alerts carry lastAlertTime; timestamp is kept for older payloads.
+                    "last_ts": body.get("lastAlertTime") or body.get("timestamp") or payload.get("timestamp"),
                     "message": body.get("message") or body.get("title") or "",
                     "raw": body,
                     "active": not is_clear,
@@ -1492,6 +1522,8 @@ class SmartHQWebsocket:
             # Update index
             cur_index = snap.setdefault("index", {})
             cur_index.update(index)
+
+            self._end_alerts(did, dev, svc_states.values())
             
             _LOGGER.debug("[SERVICE_UPDATE] %s: %d services updated", did[:8], len(svc_states))
             # Log trigger service disabled state changes for Remote Start debugging

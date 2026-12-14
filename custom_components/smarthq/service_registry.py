@@ -7,6 +7,8 @@ supportedCommands determines whether an entity is read-only (sensor) or controll
 """
 from __future__ import annotations
 
+from typing import Any
+
 # ---------------------------------------------------------------------------
 # ServiceType constants
 # ---------------------------------------------------------------------------
@@ -230,6 +232,65 @@ COMMON_ALERTS: frozenset[str] = frozenset({
     "cloud.smarthq.alert.enhancedfeature.supportedchanged",
     "cloud.smarthq.alert.ota.update",
 })
+
+ALERT_PREFIX = "cloud.smarthq.alert."
+
+# Dishwasher cycle alerts, registered up front so automations can use them
+# before the first cycle ends.
+PAUSED_CYCLE_ALERT = "cloud.smarthq.alert.pausedcycle"
+END_OF_CYCLE_ALERT = "cloud.smarthq.alert.endofcycle"
+DISHWASHER_CYCLE_ALERTS: tuple[str, ...] = (PAUSED_CYCLE_ALERT, END_OF_CYCLE_ALERT)
+
+COOKTOP_ON_ALERT = "cloud.smarthq.alert.cooktop.on"
+
+# Door alarms a multi-door refrigerator raises while a door is held open. GE
+# sends no message when the door closes (#76), so the door's own flag reported
+# False is what ends them. Mapping observed on a PVD28 refrigerator.
+DOOR_FLAG_ALERTS: dict[str, tuple[str, ...]] = {
+    "topLeftOpen": ("cloud.smarthq.alert.left.door.alarm.freshfood",),
+    "topRightOpen": ("cloud.smarthq.alert.right.door.alarm.freshfood",),
+    "topRightDoorInDoorOpen": ("cloud.smarthq.alert.right.doorindoor.alarm.freshfood",),
+    "middleOpen": ("cloud.smarthq.alert.door.alarm.convertiblecompartment",),
+    "bottomOpen": (
+        "cloud.smarthq.alert.door.open.freezer",
+        "cloud.smarthq.alert.door.alarm.freezer",
+    ),
+}
+
+# runStatus / cycleIndication tails that mean no dishwasher cycle is under way.
+_IDLE_RUN_STATUS_TAILS = frozenset({"off", "idle", "standby"})
+_OFF_STATUS_TAILS = frozenset({"off", "inactive", "idle"})
+
+
+def _tail(value: Any) -> str:
+    return value.rsplit(".", 1)[-1].lower() if isinstance(value, str) else ""
+
+
+def dishwasher_is_idle(state: dict) -> bool:
+    """True when a dishwasher state service says no cycle is running or paused."""
+    return (
+        _tail(state.get("runStatus")) in _IDLE_RUN_STATUS_TAILS
+        or str(state.get("cycleIndication") or "").endswith("cycle.inactive")
+    )
+
+
+def alerts_ended_by(state: dict) -> set[str]:
+    """Alerts whose condition this service state reports as over.
+
+    Some alerts are sent when a condition starts and never cleared by the
+    cloud. Only an explicit report ends one: a door flag that is False, a
+    cooktop status of off, an idle dishwasher. A key that is missing ends
+    nothing.
+    """
+    ended: set[str] = set()
+    for flag, tokens in DOOR_FLAG_ALERTS.items():
+        if state.get(flag) is False:
+            ended.update(tokens)
+    if _tail(state.get("cooktopStatus")) in _OFF_STATUS_TAILS:
+        ended.add(COOKTOP_ON_ALERT)
+    if str(state.get("serviceType") or "").startswith(DISHWASHER_STATE_SERVICE) and dishwasher_is_idle(state):
+        ended.add(PAUSED_CYCLE_ALERT)
+    return ended
 
 # ---------------------------------------------------------------------------
 # Helper: retrieve services from coordinator data
