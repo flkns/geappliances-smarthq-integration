@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import Any, Dict, List, Optional
 
 from homeassistant.components.select import SelectEntity
@@ -57,6 +58,7 @@ from .service_registry import (
     COOKING_PARAM_SUPPORTED,
     make_unique_id,
     is_cooking_mode_domain,
+    is_fixed_mode_setpoint,
     get_service_mapping,
     is_platform_mapped,
 )
@@ -172,6 +174,81 @@ def _pretty(tok: str) -> str:
     return tok.split(".")[-1].replace("_", " ").replace("-", " ").title()
 
 
+def _last_two(value: str) -> str:
+    """"...type.mode.convertibledrawer.mode3" → "convertibledrawer.mode3"."""
+    return ".".join(value.lower().split(".")[-2:])
+
+
+def _mode_labels(services: Dict[str, Any]) -> Dict[str, str]:
+    """Names other services give a sub-device's modes.
+
+    The convertible drawer's mode token "cloud.smarthq.type.mode.convertibledrawer.mode3"
+    has no name of its own, but the temperature service on
+    "cloud.smarthq.device.refrigerator.convertibledrawer.mode3" labels it "Meat".
+    """
+    labels: Dict[str, str] = {}
+    for state in services.values():
+        if not isinstance(state, dict):
+            continue
+        sdev = str(state.get("serviceDeviceType") or "")
+        label = (state.get("config") or {}).get("label")
+        # A sub-device of a sub-device: cloud.smarthq.device.<appliance>.<part>.<mode>
+        if sdev.count(".") >= 5 and isinstance(label, str) and label:
+            labels.setdefault(_last_two(sdev), label)
+    return labels
+
+
+DISHWASHER_DOMAIN_PREFIX = "cloud.smarthq.domain.dishwasher."
+WATER_ENERGY_ESTIMATES_SERVICE = "cloud.smarthq.service.water.energy.estimates"
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _published_cycle_names(services: Dict[str, Any]) -> List[str]:
+    """Cycle names a dishwasher lists with its water and energy estimates."""
+    for state in services.values():
+        if isinstance(state, dict) and state.get("serviceType") == WATER_ENERGY_ESTIMATES_SERVICE:
+            cycles = (state.get("config") or {}).get("cycles") or []
+            return [str(c["name"]) for c in cycles if isinstance(c, dict) and c.get("name")]
+    return []
+
+
+def _dishwasher_cycle_name(token: str, published: List[str]) -> str:
+    """Name of a dishwasher cycle domain.
+
+    The dishwasher's own name when it lists one ("...dishwasher.brand.cascade.
+    platinumplus" → "Cascade Platinum Plus"), else words from the domain
+    ("...dishwasher.timed.hours.1" → "1 Hour Wash").
+    """
+    if not token.startswith(DISHWASHER_DOMAIN_PREFIX):
+        return _pretty(token)
+    rest = token[len(DISHWASHER_DOMAIN_PREFIX):]
+    key = _squash(rest)
+    squashed = [(name, _squash(name)) for name in published]
+    for name, sq in squashed:
+        if sq and key == sq:
+            return name
+    suffixes = [(len(sq), name) for name, sq in squashed if sq and key.endswith(sq)]
+    if suffixes:
+        return max(suffixes)[1]
+    parts = [part for part in rest.split(".") if part and part not in ("brand", "mode")]
+    if len(parts) == 3 and parts[:2] == ["timed", "hours"] and parts[2].isdigit():
+        return f"{parts[2]} Hour Wash"
+    return " ".join(part.replace("_", " ").title() for part in parts) or _pretty(token)
+
+
+def _cycle_names(tokens: List[str], services: Dict[str, Any]) -> Dict[str, str]:
+    """Option names for dishwasher cycle tokens, falling back to the token's
+    last word if two cycles would share a name."""
+    published = _published_cycle_names(services)
+    names = {t: _dishwasher_cycle_name(t, published) for t in tokens}
+    if len(set(names.values())) < len(names):
+        names = {t: _pretty(t) for t in tokens}
+    return names
+
+
 # ---------------------------------------------------------------------------
 # Platform setup
 # ---------------------------------------------------------------------------
@@ -244,6 +321,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
             # (Fresh Food: 34-42°F, Freezer: -6-5°F  →  select)
             # (Hot Water: 90-185°F, Oven: 150-500°F  →  number in number.py)
             if stype == TEMPERATURE_SERVICE and CMD_TEMPERATURE_SET in cmds:
+                if is_fixed_mode_setpoint(svc):
+                    # One mode's fixed setpoint (convertible drawer "Meat",
+                    # 29 °F): a select with one option. The sensor platform
+                    # shows the active mode's setpoint instead.
+                    continue
                 # All writable temperature services are exposed as select entities.
                 # The app UI always uses a stepped integer list (API min/max);
                 # a free-form number input is never shown regardless of range.
@@ -694,8 +776,10 @@ class SmartHQModeSelect(SelectEntity):
         self._attr_unique_id = unique_id
         self._dom = dom  # store for temperatureunits detection
 
-        # Label from domain tail, with optional serviceDeviceType prefix
-        dom_tail = domain_words(dom.split(".")[-1]) if dom else "Mode"
+        # Label from domain tail, with optional serviceDeviceType prefix.
+        # "mode.selection" (the convertible drawer's mode) reads "Mode".
+        _tail = dom.split(".")[-1] if dom else ""
+        dom_tail = "Mode" if _tail.lower() in ("", "selection") else domain_words(_tail)
         _prefix = sdev_prefix(sdev)
         label = f"{_prefix} {dom_tail}".strip() if _prefix else dom_tail
         self._attr_name = strip_device_name(dev_name, label)
@@ -718,9 +802,18 @@ class SmartHQModeSelect(SelectEntity):
                 tokens.append(m)
             elif isinstance(m, dict) and "token" in m:
                 tokens.append(str(m["token"]))
-        self._token_to_name = {t: _pretty(t) for t in tokens}
+        self._token_to_name = self._names_for(tokens)
         self._name_to_token = {v: k for k, v in self._token_to_name.items()}
         self._attr_options = list(self._name_to_token.keys())
+
+    def _names_for(self, tokens: List[str]) -> Dict[str, str]:
+        """Option names: what another service labels a mode ("Meat"), else the token's words."""
+        services = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+        labels = _mode_labels(services)
+        names = {t: labels.get(_last_two(t)) or _pretty(t) for t in tokens}
+        if len(set(names.values())) < len(names):  # two modes would share a name
+            names = {t: _pretty(t) for t in tokens}
+        return names
 
     def _refresh_options_from_snapshot(self) -> None:
         """Update options from live WS snapshot (overrides coordinator config)."""
@@ -736,7 +829,7 @@ class SmartHQModeSelect(SelectEntity):
                 tokens.append(m)
             elif isinstance(m, dict) and "token" in m:
                 tokens.append(str(m["token"]))
-        self._token_to_name = {t: _pretty(t) for t in tokens}
+        self._token_to_name = self._names_for(tokens)
         self._name_to_token = {v: k for k, v in self._token_to_name.items()}
         self._attr_options = list(self._name_to_token.keys())
 
@@ -2132,12 +2225,16 @@ class SmartHQDishwasherModeSelect(SelectEntity):
         self._attr_name = "Cycle"
         self._attr_unique_id = unique_id
 
-        # Build option → (service_id, domain) map from all dishwasher.mode.v1 services
+        # Build option → (service_id, domain) map from all dishwasher.mode.v1
+        # services, named as the dishwasher names its cycles.
+        services = _snapshot_for(hass, entry, device_id).get("services") or {}
+        domains = [svc.get("domainType") or "" for svc in all_svcs]
+        self._cycle_name = _cycle_names([d for d in domains if d], services)
         self._label_to_svc: dict[str, tuple[str, str]] = {}
         for svc in all_svcs:
             dom = svc.get("domainType") or ""
             svc_id = svc.get("id") or svc.get("serviceId") or ""
-            label = _pretty(dom)
+            label = self._cycle_name.get(dom)
             if label and svc_id:
                 self._label_to_svc[label] = (svc_id, dom)
 
@@ -2160,7 +2257,7 @@ class SmartHQDishwasherModeSelect(SelectEntity):
                 return st
         # No state service: a mode that names one of the cycles
         for st in states:
-            if _pretty(str(st["mode"])) in self._attr_options:
+            if str(st["mode"]) in self._cycle_name:
                 return st
         return {}
 
@@ -2178,8 +2275,7 @@ class SmartHQDishwasherModeSelect(SelectEntity):
         mode = st.get("mode")
         if not mode:
             return None
-        label = _pretty(mode)
-        return label if label in self._attr_options else None
+        return self._cycle_name.get(str(mode))
 
     @property
     def available(self) -> bool:
@@ -2247,10 +2343,17 @@ class SmartHQGenericModeSelect(SelectEntity):
         self._name_to_token: Dict[str, str] = {}
         self._build_options_from_cfg(cfg)
 
+    def _names_for(self, tokens: List[str]) -> Dict[str, str]:
+        """Dishwasher cycles get the dishwasher's own names; other tokens their last word."""
+        if tokens and all(t.startswith(DISHWASHER_DOMAIN_PREFIX) for t in tokens):
+            services = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+            return _cycle_names(tokens, services)
+        return {t: _pretty(t) for t in tokens}
+
     def _build_options_from_cfg(self, cfg: dict) -> None:
         modes = cfg.get("supportedModes") or []
         tokens = [m if isinstance(m, str) else str(m.get("token", "")) for m in modes if m]
-        self._token_to_name = {t: _pretty(t) for t in tokens if t}
+        self._token_to_name = self._names_for([t for t in tokens if t])
         self._name_to_token = {v: k for k, v in self._token_to_name.items()}
         self._attr_options = list(self._name_to_token.keys())
 
@@ -2261,7 +2364,7 @@ class SmartHQGenericModeSelect(SelectEntity):
         modes = cfg.get("supportedModes") or []
         if modes:
             tokens = [m if isinstance(m, str) else str(m.get("token", "")) for m in modes if m]
-            self._token_to_name = {t: _pretty(t) for t in tokens if t}
+            self._token_to_name = self._names_for([t for t in tokens if t])
             self._name_to_token = {v: k for k, v in self._token_to_name.items()}
             self._attr_options = list(self._name_to_token.keys())
 

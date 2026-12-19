@@ -55,6 +55,63 @@ def _diagnose_service_details(services: Any, domain_contains: str) -> str:
     return "[SERVICE CONFIG]\n" + "\n".join(blocks)
 
 
+def _services_from_item(item: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[Any, str]]:
+    """Snapshot services and index from a GET /v2/device response.
+
+    services: {serviceId: state, plus serviceType, domainType and, when given,
+    serviceDeviceType, label, name and config}; the same shape ws_client.py
+    keeps. index: {(serviceType, domainType): serviceId}.
+    """
+    services_map: Dict[str, Any] = {}
+    index_map: Dict[Any, str] = {}
+    for svc in item.get("services") or []:
+        if not isinstance(svc, dict):
+            continue
+        sid = str(svc.get("serviceId") or "")
+        stype = str(svc.get("serviceType") or "")
+        dtype = str(svc.get("domainType") or "")
+        state = svc.get("state") or {}
+        if sid:
+            full_state = dict(state) if isinstance(state, dict) else {}
+            full_state["serviceType"] = stype
+            full_state["domainType"] = dtype
+            for key in ("serviceDeviceType", "label", "name", "config"):
+                if key in svc:
+                    full_state[key] = svc[key]
+            services_map[sid] = full_state
+        if stype and dtype and sid:
+            index_map[(stype, dtype)] = sid
+    return services_map, index_map
+
+
+async def _async_refresh_presence(api, store: Dict[str, Any], device_id: str) -> bool:
+    """Read an appliance's presence again. True when it changed.
+
+    Presence is otherwise read only at setup, so an appliance that reconnected
+    to Wi-Fi stayed offline here, and its commands were refused, until Home
+    Assistant restarted. When one comes back online its services are read
+    again as well: what it reported before going offline is stale.
+    """
+    dev = store.get(device_id)
+    if not isinstance(dev, dict):
+        return False
+    presence = await api.async_get_presence(device_id)
+    if not isinstance(presence, dict) or not presence.get("presence"):
+        return False
+    if presence.get("presence") == (dev.get("presence") or {}).get("presence"):
+        return False
+    dev["presence"] = presence
+    if presence.get("presence") == "ONLINE":
+        item = await api.async_get_device_item(device_id)
+        if isinstance(item, dict) and isinstance(item.get("services"), list):
+            services, index = _services_from_item(item)
+            snapshot = dev.setdefault("snapshot", {})
+            snapshot["raw"] = item
+            snapshot.setdefault("services", {}).update(services)
+            snapshot.setdefault("index", {}).update(index)
+    return True
+
+
 async def _maybe_await(x):
     """Await if x is a coroutine, else return as-is."""
     if asyncio.iscoroutine(x):
@@ -135,33 +192,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         
         # Extract services from GET /v2/device/{did} response
         item = payload.get("item") or {}
-        services_raw = item.get("services") or []
-        
-        # Convert services array to {serviceId: state} map
-        services_map = {}
-        index_map = {}
-        for svc in services_raw:
-            sid = str(svc.get("serviceId") or "")
-            stype = str(svc.get("serviceType") or "")
-            dtype = str(svc.get("domainType") or "")
-            state = svc.get("state") or {}
-            
-            if sid:
-                # Store metadata as well (same structure as ws_client.py)
-                full_state = dict(state) if isinstance(state, dict) else {}
-                full_state["serviceType"] = stype
-                full_state["domainType"] = dtype
-                if "serviceDeviceType" in svc:
-                    full_state["serviceDeviceType"] = svc["serviceDeviceType"]
-                if "label" in svc:
-                    full_state["label"] = svc["label"]
-                if "name" in svc:
-                    full_state["name"] = svc["name"]
-                if "config" in svc:
-                    full_state["config"] = svc["config"]
-                services_map[sid] = full_state
-            if stype and dtype and sid:
-                index_map[(stype, dtype)] = sid
+        services_map, index_map = _services_from_item(item)
         
         snapshot = {
             "raw": item,
@@ -233,6 +264,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=device_id))
                     except Exception as e:
                         _LOGGER.debug("[SETTINGS_POLL] Failed for %s: %s", device_id[:8], e)
+                    # The WebSocket does not push presence either.
+                    try:
+                        if await _async_refresh_presence(api, store, device_id):
+                            _LOGGER.info(
+                                "[PRESENCE] %s is %s", device_id[:8],
+                                store[device_id]["presence"].get("presence"),
+                            )
+                            async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=device_id))
+                    except Exception as e:
+                        _LOGGER.debug("[PRESENCE] Refresh failed for %s: %s", device_id[:8], e)
             except Exception as e:
                 _LOGGER.error("[SETTINGS_POLL] Error: %s", e)
     

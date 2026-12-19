@@ -92,6 +92,9 @@ def _light_label(dom: str, sdev: str) -> str:
 
 def _label_for_toggle(dom, sdev: str = ""):
     d = dom.lower()
+    if "fan.fresh" in d:
+        # The dishwasher fan that keeps clean dishes dry (GE's UltraFresh).
+        return "UltraFresh Fan", "mdi:fan"
     if "warm.auto" in d:
         return "Auto Warm", "mdi:fire-alert"
     if "lock" in d or "override" in d:
