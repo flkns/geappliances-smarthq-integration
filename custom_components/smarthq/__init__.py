@@ -10,6 +10,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN
 from .coordinator import SmartHQCoordinator
@@ -613,6 +614,23 @@ async def _async_setup_messaging(
             "[INIT] Telegram bridge enabled but no conversation agent "
             "selected; skipping. Set one in the SmartHQ integration options."
         )
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Let a device page delete an appliance SmartHQ no longer reports.
+
+    An appliance added again in the SmartHQ app gets a new device ID, which
+    leaves its old device behind with entities that never update. An
+    appliance SmartHQ still reports would be created again at the next start,
+    so it cannot be deleted.
+    """
+    store = (hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}).get("store") or {}
+    return not any(
+        len(ident) == 2 and ident[0] == DOMAIN and isinstance(store.get(ident[1]), dict)
+        for ident in device_entry.identifiers
+    )
+
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload entry and clean up resources."""

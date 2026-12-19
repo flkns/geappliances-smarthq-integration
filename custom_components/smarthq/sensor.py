@@ -258,10 +258,15 @@ def _fmt_seconds_to_hms(v: Any) -> Optional[str]:
     m, s = divmod(r, 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
 
+# Enum tails GE runs together ("...heateddry.addedheat").
+_ENUM_TAIL_WORDS = {"addedheat": "added heat", "maxdry": "max dry"}
+
+
 def _tail_enum(v: Any) -> Any:
     """For enum like cloud.smarthq.xxx, show only tail nicely."""
     if isinstance(v, str) and v.startswith("cloud.smarthq."):
-        return v.split(".")[-1].upper()
+        tail = v.split(".")[-1]
+        return _ENUM_TAIL_WORDS.get(tail.lower(), tail).upper()
     return v
 
 def _preheat_key_from(stype: str, dom: str, state: Dict[str, Any]) -> Optional[Tuple[str, Any]]:
@@ -1536,6 +1541,7 @@ class _SF:
     cat: Optional[EntityCategory] = None       # entity_category
     enabled: bool = True                       # entity_registry_enabled_default
     label: str = ""                            # explicit label; "" → _camel_to_words(key)
+    optional: bool = False                     # only when the service reports the key
 
 
 # Maps serviceType → list[_SF].  async_setup_entry delegates to _build_standard_sensors().
@@ -1619,6 +1625,10 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
         _SF("mode",            "dw_mode",        "L"),
         _SF("cycleIndication", "dw_cycle",       "L"),
         _SF("delayStart",      "dw_delay_start", "L"),
+        # Options of the cycle set on the dishwasher
+        _SF("washZone",        "dw_wash_zone",   "L", optional=True),
+        _SF("washTemp",        "dw_wash_temp",   "L", optional=True),
+        _SF("heatedDry",       "dw_heated_dry",  "L", optional=True),
     ],
     # ── dishdrawer.state.legacy ────────────────────────────────────────────
     DISHDRAWER_STATE_LEGACY_SERVICE: [
@@ -1866,9 +1876,12 @@ def _build_standard_sensors(
     result: list[SensorEntity] = []
     # A dishwasher has a delay-start timer next to its cycle timer.
     delay_timer = stype == CYCLETIMER_SERVICE and "delay" in dom.lower()
+    state = (_snapshot_for(hass, entry, device_id).get("services") or {}).get(service_id) or {}
     for f in _STANDARD_SENSOR_SPECS.get(stype, []):
         uid = make_unique_id(device_id, service_id, f.uid)
         if uid in existing_uids:
+            continue
+        if f.optional and f.key not in state:
             continue
         base = f.label if f.label else _camel_to_words(f.key)
         if delay_timer:

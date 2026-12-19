@@ -218,7 +218,8 @@ Each entity appears when the model publishes the service behind it.
 - **Buttons**: Start Cycle, Stop Cycle, Pause Cycle (when the dishwasher accepts remote start)
 - **Sensors**: Run status, Cycle indication, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), Delay Remaining and Delay Ends for a delayed start, Pods Remaining, rinse aid status, Signal Strength. Cycle End is unknown while the dishwasher is idle, paused or offline: an idle dishwasher still reports the length of the cycle it has selected as its time remaining.
 - **Switches**: UltraFresh Fan, Sound, Sabbath, control lock
-- **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle.
+- **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle. Ready to Start and Remote Start show whether a cycle can be started from Home Assistant (Remote Start pressed on the dishwasher, door closed).
+- **Cycle options**, as set on the dishwasher: Wash Zone, Wash Temp, Heated Dry sensors and Bottle Jets, Steam, Silverware Jets binary sensors, for the options the model reports. They are read-only.
 
 ### Range / Oven (e.g. GE Profile PHS930YPFS)
 The v2 API exposes little for most ranges (see [Current Limitations](#current-limitations)): typically Sabbath, control lock, temperature units, volume and the notification rules. When GE publishes cooking services for a model, the cook mode, cook temperature, cook time and Start Cooking entities appear by themselves.
@@ -228,6 +229,8 @@ The v2 API exposes little for most ranges (see [Current Limitations](#current-li
 
 ### When an appliance goes offline
 An appliance that drops off Wi-Fi shows as unavailable and refuses commands. The integration checks each appliance's connection every 10 minutes; when one comes back online it reads that appliance's state again, so its entities return without a restart. Reloading the integration picks the change up at once.
+
+An appliance that is set up again in the SmartHQ app gets a new device ID, so Home Assistant creates a new device for it, with new entity IDs, and the old device stops updating. Delete the old device from its device page (⋮ → **Delete**); a device SmartHQ still reports cannot be deleted. If automations or dashboards used the old entity IDs, rename the new entities to match once the old ones are gone.
 
 > **Upgrading:** a few entities are no longer created and show as "no longer provided" until you delete them: the range's two always-unavailable temperature-limit sensors, "Mode" sensors that repeated a select (such as the range's alert tone), and the convertible drawer's per-mode setpoint selects. The drawer mode's options changed from "Mode3".."Mode6" to Meat, Beverages, Snacks and Wine, and dishwasher cycles from "1", "Platinumplus" and "Cleaning" to "1 Hour Wash", "Cascade Platinum Plus" and "Dishwasher Cleaning": update automations that select them.
 

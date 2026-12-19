@@ -696,7 +696,7 @@ SERVICE_MAPPING: dict[str, dict] = {
     },
     DISHWASHER_STATE_V1_SERVICE: {
         "type": "custom",
-        "platform": ["sensor", "button"],
+        "platform": ["sensor", "button", "binary_sensor"],
         "handler": "SmartHQDishwasherStateV1",
     },
     DISHWASHER_STATE_SERVICE: {

@@ -30,6 +30,7 @@ from .service_registry import (
     STOPWATCH_SERVICE,
     ENHANCEDFEATURE_SERVICE,
     DISHWASHER_STATE_SERVICE,
+    DISHWASHER_STATE_V1_SERVICE,
     DRYER_RACK_SERVICE,
     DESCALE_V1_SERVICE,
     FLEXDISPENSE_SERVICE,
@@ -77,6 +78,7 @@ class _BF:
     label: str
     dev_cls: Optional[BinarySensorDeviceClass]
     cls: str = "F"   # "F", "R", "CB"
+    optional: bool = False  # only when the service reports the key
 
 
 _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
@@ -89,6 +91,15 @@ _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
     DISHWASHER_STATE_SERVICE: [
         _BF("criticalFaultActive",    "dw_critical_fault",    "Critical Fault",     BinarySensorDeviceClass.PROBLEM),
         _BF("nonCriticalFaultActive", "dw_noncritical_fault", "Non-Critical Fault", BinarySensorDeviceClass.PROBLEM),
+    ],
+    # The options of the cycle set on the dishwasher, and whether it can be
+    # started remotely (Remote Start pressed on the panel, door closed).
+    DISHWASHER_STATE_V1_SERVICE: [
+        _BF("remoteEnable",   "dw_remote_enable",   "Remote Start",    None, optional=True),
+        _BF("canStart",       "dw_can_start",       "Ready to Start",  None, optional=True),
+        _BF("bottleWash",     "dw_bottle_wash",     "Bottle Jets",     None, optional=True),
+        _BF("steam",          "dw_steam",           "Steam",           None, optional=True),
+        _BF("silverwareWash", "dw_silverware_wash", "Silverware Jets", None, optional=True),
     ],
     COOKING_OVEN_PROBE_TEMP_SERVICE: [
         _BF("probePresentUpperOven", "probe_upper_present", "Upper Probe Present", BinarySensorDeviceClass.CONNECTIVITY),
@@ -151,9 +162,13 @@ def _build_standard_binary_sensors(
 ) -> list[BinarySensorEntity]:
     """Create binary sensor entities for a standard (data-driven) serviceType."""
     result: list[BinarySensorEntity] = []
+    snapshot = (_store(hass, entry).get(device_id) or {}).get("snapshot") or {}
+    state = (snapshot.get("services") or {}).get(service_id) or {}
     for f in _STANDARD_BINARY_SPECS.get(stype, []):
         uid = make_unique_id(device_id, service_id, f.uid)
         if uid in created:
+            continue
+        if f.optional and f.key not in state:
             continue
         created.add(uid)
         if f.cls == "R":

@@ -321,3 +321,49 @@ def test_dishwasher_cycle_names_without_a_published_list():
     cycle = _by_name(run_platform(select_setup, hass, entry), DISHWASHER_ID)["Cycle"]
     assert {"1 Hour Wash", "Cascade Platinumplus", "Dishwasher Cleaning", "Autosense"} <= set(cycle.options)
     assert "1" not in cycle.options
+
+
+# --- dishwasher options and stale devices -------------------------------------------
+
+def test_dishwasher_cycle_options_are_shown():
+    from .appliance_fixtures import dishwasher_state
+
+    state = dishwasher_state(mode=CYCLE + "normal")
+    state["state"].update(
+        washZone="cloud.smarthq.type.dishwasher.washzone.both",
+        washTemp="cloud.smarthq.type.dishwasher.washtemp.boost",
+        heatedDry="cloud.smarthq.type.dishwasher.heateddry.addedheat",
+        bottleWash=False, steam=False, silverwareWash=True, remoteEnable=True, canStart=True,
+    )
+    hass, entry = make_hass({DISHWASHER_ID: [state]}, names={DISHWASHER_ID: "Dishwasher"})
+    sensors = _by_name(run_platform(sensor_setup, hass, entry), DISHWASHER_ID)
+    assert [sensors[name].native_value for name in ("Wash Zone", "Wash Temp", "Heated Dry")] == [
+        "BOTH", "BOOST", "ADDED HEAT",
+    ]
+    binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
+    assert {name: binary[name].is_on for name in (
+        "Remote Start", "Ready to Start", "Bottle Jets", "Steam", "Silverware Jets",
+    )} == {
+        "Remote Start": True, "Ready to Start": True,
+        "Bottle Jets": False, "Steam": False, "Silverware Jets": True,
+    }
+
+
+def test_only_appliances_smarthq_no_longer_reports_can_be_deleted():
+    from custom_components.smarthq import async_remove_config_entry_device
+
+    hass, entry = _hass()
+    live = MagicMock(identifiers={(DOMAIN, DISHWASHER_ID)})
+    stale = MagicMock(identifiers={(DOMAIN, "old-dishwasher-id")})
+    assert asyncio.run(async_remove_config_entry_device(hass, entry, live)) is False
+    assert asyncio.run(async_remove_config_entry_device(hass, entry, stale)) is True
+
+
+def test_dishwasher_options_it_does_not_report_get_no_entities():
+    from .appliance_fixtures import dishwasher_state
+
+    hass, entry = make_hass({DISHWASHER_ID: [dishwasher_state()]}, names={DISHWASHER_ID: "Dishwasher"})
+    sensors = _by_name(run_platform(sensor_setup, hass, entry), DISHWASHER_ID)
+    binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
+    assert not {"Wash Zone", "Wash Temp", "Heated Dry"} & set(sensors)
+    assert not {"Remote Start", "Ready to Start", "Bottle Jets", "Steam", "Silverware Jets"} & set(binary)
