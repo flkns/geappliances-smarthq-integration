@@ -1,0 +1,54 @@
+blueprint:
+  name: SmartHQ appliance alert
+  description: >-
+    Run actions when a SmartHQ appliance sends an alert: the dishwasher
+    finished (endofcycle), the oven finished preheating (endofcycle.preheat),
+    a refrigerator door alarm (door.alarm.freezer), or any other alert type.
+    An appliance's Alert event entity shows the type of the last alert it sent.
+  domain: automation
+  source_url: https://github.com/flkns/geappliances-smarthq-integration/blob/main/blueprints/automation/smarthq/appliance_alert.yaml
+  input:
+    alert_event:
+      name: Alert event
+      description: The appliance's Alert event entity, for example event.dishwasher_alert.
+      selector:
+        entity:
+          filter:
+            - integration: smarthq
+              domain: event
+    alert_types:
+      name: Alert types
+      description: >-
+        Alert types to act on, one per entry, without "cloud.smarthq.alert.":
+        endofcycle for a finished dishwasher cycle, endofcycle.preheat for a
+        preheated oven, door.alarm.freezer for a freezer door alarm.
+      default:
+        - endofcycle
+      selector:
+        text:
+          multiple: true
+    actions:
+      name: Actions
+      description: >-
+        What to do, such as send a notification. The alert type is in
+        {{ trigger.to_state.attributes.event_type }}.
+      selector:
+        action: {}
+mode: queued
+max_exceeded: silent
+variables:
+  alert_types: !input alert_types
+triggers:
+  - trigger: state
+    entity_id: !input alert_event
+conditions:
+  # Not when the entity comes back after a restart or reload with its last
+  # state; an event entity that never fired before starts at "unknown".
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.to_state is not none
+         and trigger.from_state.state != 'unavailable'
+         and trigger.to_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.attributes.event_type in (alert_types | map('trim') | list) }}
+actions: !input actions

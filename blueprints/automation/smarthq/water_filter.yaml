@@ -1,0 +1,47 @@
+blueprint:
+  name: SmartHQ water filter
+  description: >-
+    Run actions when a refrigerator's Water Filter Status changes to one you
+    choose, such as Expiring Soon or Expired.
+  domain: automation
+  source_url: https://github.com/flkns/geappliances-smarthq-integration/blob/main/blueprints/automation/smarthq/water_filter.yaml
+  input:
+    status:
+      name: Water Filter Status
+      description: The refrigerator's Water Filter Status sensor.
+      selector:
+        entity:
+          filter:
+            - integration: smarthq
+              domain: sensor
+              device_class: enum
+    statuses:
+      name: Statuses
+      default:
+        - Expiring Soon
+        - Expired
+        - Leak
+      selector:
+        select:
+          multiple: true
+          options:
+            - Expiring Soon
+            - Expired
+            - Bypass
+            - Leak
+            - Error
+    actions:
+      name: Actions
+      description: What to do, such as send a notification. The status is {{ trigger.to_state.state }}.
+      selector:
+        action: {}
+mode: queued
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input status
+    to: !input statuses
+    not_from:
+      - unavailable
+      - unknown
+actions: !input actions

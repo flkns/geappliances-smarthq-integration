@@ -280,6 +280,22 @@ automation:
 
 The `smarthq_alert` event on the Home Assistant event bus is still sent too, including `active: false` when an alert ends (also when it is ended by a door closing).
 
+### Automation Blueprints
+Ready-made automations live in [`blueprints/automation/smarthq`](https://github.com/flkns/geappliances-smarthq-integration/tree/main/blueprints/automation/smarthq). Import one with its button, or paste its link under **Settings** → **Automations & scenes** → **Blueprints** → **Import blueprint**. Then create an automation from it and choose what it does, such as send a notification.
+
+| Blueprint | Runs when | Import |
+|---|---|---|
+| Appliance alert | an appliance sends an alert you choose: `endofcycle` (dishwasher finished), `endofcycle.preheat` (oven preheated), `door.alarm.freezer`, ... | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_alert.yaml) |
+| Door left open | a door stays open longer than you choose (5 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fdoor_left_open.yaml) |
+| Water filter | Water Filter Status changes to Expiring Soon, Expired or Leak | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fwater_filter.yaml) |
+| Appliance offline | an appliance's Connection sensor stays off (15 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_offline.yaml) |
+
+### Energy Dashboard
+The refrigerator's and dishwasher's **Energy Meter** sensors count total energy, so they can be added under **Settings** → **Dashboards** → **Energy** → *Individual devices* to track each appliance's use.
+
+### Connection
+Each appliance has a **Connection** binary sensor (diagnostic) that is off while SmartHQ reports the appliance offline. Its other entities keep their last values then.
+
 ### Entity Platforms
 | Platform | Purpose |
 |---|---|

@@ -160,3 +160,23 @@ def test_only_a_reconnect_triggers_the_resync():
 
     assert connects == 2
     read_again.assert_called_once()
+
+
+def test_connection_sensor_follows_presence():
+    from custom_components.smarthq.binary_sensor import async_setup_entry as binary_sensor_setup
+    from .appliance_fixtures import run_platform
+
+    hass, entry = make_hass({FRIDGE_ID: [fridge_door()]})
+    store = store_of(hass)
+    store[FRIDGE_ID]["presence"] = {
+        "presence": "ONLINE", "history": [{"presenceTime": "2026-12-19T09:54:20Z", "presence": "ONLINE"}],
+    }
+    (connection,) = [e for e in run_platform(binary_sensor_setup, hass, entry)
+                     if (e.unique_id or "").endswith(":connection")]
+    assert connection.device_class == "connectivity"
+    assert connection.is_on is True
+    assert connection.extra_state_attributes == {"last_change": "2026-12-19T09:54:20Z"}
+    store[FRIDGE_ID]["presence"] = {"presence": "OFFLINE"}
+    assert connection.is_on is False
+    store[FRIDGE_ID]["presence"] = {}
+    assert connection.is_on is None

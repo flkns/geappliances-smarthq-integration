@@ -1,0 +1,41 @@
+blueprint:
+  name: SmartHQ appliance offline
+  description: >-
+    Run actions when a SmartHQ appliance stays disconnected from the SmartHQ
+    cloud, for example after it drops off Wi-Fi. The integration checks each
+    appliance's connection every 10 minutes.
+  domain: automation
+  source_url: https://github.com/flkns/geappliances-smarthq-integration/blob/main/blueprints/automation/smarthq/appliance_offline.yaml
+  input:
+    connections:
+      name: Connection sensors
+      description: The appliances' Connection sensors.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: smarthq
+              domain: binary_sensor
+              device_class: connectivity
+    offline_for:
+      name: Offline for
+      default:
+        minutes: 15
+      selector:
+        duration: {}
+    actions:
+      name: Actions
+      description: >-
+        What to do, such as send a notification. The appliance is
+        {{ trigger.to_state.name }}.
+      selector:
+        action: {}
+mode: parallel
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input connections
+    from: "on"
+    to: "off"
+    for: !input offline_for
+actions: !input actions

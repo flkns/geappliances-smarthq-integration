@@ -275,6 +275,14 @@ async def async_setup_entry(
             created.add(uid)
             entities.append(SmartHQAlertBinarySensor(hass, entry, did, token))
 
+    # A connection sensor per appliance: SmartHQ's presence, read again every
+    # 10 minutes and after a websocket reconnect.
+    for did, dev in store.items():
+        uid = f"{DOMAIN}:{did}:connection"
+        if isinstance(dev, dict) and uid not in created:
+            created.add(uid)
+            entities.append(SmartHQConnectionBinarySensor(hass, entry, did, uid))
+
     # 2) Also register any device-specific alerts already in the WS store
     #    (e.g. alerts received before this setup_entry call, or non-common ones)
     #    and those seen before a restart, which exist only in the entity registry.
@@ -855,6 +863,57 @@ class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
             )
         )
         self.async_write_ha_state()
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+
+class SmartHQConnectionBinarySensor(BinarySensorEntity):
+    """Whether the appliance is connected to the SmartHQ cloud.
+
+    Off while it is offline, for example after dropping off Wi-Fi; its other
+    entities keep their last values then.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Connection"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, device_id: str, unique_id: str) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        self._attr_unique_id = unique_id
+
+    def _presence(self) -> Dict[str, Any]:
+        return (_store(self.hass, self._entry).get(self._device_id) or {}).get("presence") or {}
+
+    @property
+    def is_on(self) -> Optional[bool]:
+        presence = self._presence().get("presence")
+        return presence == "ONLINE" if presence else None
+
+    @property
+    def extra_state_attributes(self) -> Optional[Dict[str, Any]]:
+        history = self._presence().get("history") or []
+        latest = history[0] if history and isinstance(history[0], dict) else {}
+        return {"last_change": latest["presenceTime"]} if latest.get("presenceTime") else None
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
 
     @callback
     def _signal_update(self) -> None:
