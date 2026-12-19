@@ -23,7 +23,14 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix, strip_device_name, domain_words
+from .device import appliance_device_info
+from .const import (
+    DOMAIN,
+    DEFAULT_NAME,
+    sdev_prefix,
+    strip_device_name,
+    domain_words,
+)
 from .dispatcher import SIGNAL_DEVICE_UPDATED, SIGNAL_COOK_MODE_CHANGED
 from .dishwasher import (
     OPTION_CHOICES,
@@ -166,17 +173,8 @@ def _snapshot_for(hass, entry, device_id):
     return _dev_payload(hass, entry, device_id).get("snapshot") or {}
 
 def _device_info_for(hass, entry, device_id):
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    name = info.get("nickname") or info.get("name") or DEFAULT_NAME
-    model = info.get("model") or info.get("deviceType") or ""
-    sw_version = info.get("firmwareRevision") or ""
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "manufacturer": MANUFACTURER,
-        "name": name,
-        "model": model,
-        "sw_version": sw_version,
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
 
 
 def _pretty(tok: str) -> str:

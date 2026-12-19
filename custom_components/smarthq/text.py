@@ -14,7 +14,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, strip_device_name
+from .device import appliance_device_info
+from .const import DOMAIN, DEFAULT_NAME, strip_device_name
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .service_registry import (
     STRING_SERVICE,
@@ -44,13 +45,9 @@ def _dev_payload(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dic
     return _store(hass, entry).get(device_id) or {}
 
 def _device_info_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dict[str, Any]:
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "name": info.get("nickname") or info.get("model") or device_id[:8],
-        "manufacturer": MANUFACTURER,
-        "model": info.get("model"),
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
+
 
 def _snapshot_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dict[str, Any]:
     return _dev_payload(hass, entry, device_id).get("snapshot") or {}

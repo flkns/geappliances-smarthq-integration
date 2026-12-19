@@ -314,6 +314,24 @@ def is_fixed_mode_setpoint(svc: dict) -> bool:
     return isinstance(low, (int, float)) and low == high
 
 
+def appliance_firmware(services: Iterable[Any]) -> str | None:
+    """Firmware version of the appliance itself (not its Wi-Fi module).
+
+    From the firmware.v1 service on serviceDeviceType ...device.appliance. A
+    range reports "0.0.0.0" there, which says nothing, so it gives None.
+    """
+    for state in services:
+        if (
+            isinstance(state, dict)
+            and state.get("serviceType") == FIRMWARE_SERVICE
+            and str(state.get("serviceDeviceType") or "").endswith(".appliance")
+        ):
+            version = str(state.get("versionCurrent") or "")
+            if version and version.strip("0.") != "":
+                return version
+    return None
+
+
 def alerts_ended_by(state: dict) -> set[str]:
     """Alerts whose condition this service state reports as over.
 

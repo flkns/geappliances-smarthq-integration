@@ -32,9 +32,9 @@ import logging
 
 _LOGGER = logging.getLogger(__name__)
 
+from .device import appliance_device_info
 from .const import (
     DOMAIN,
-    MANUFACTURER,
     DEFAULT_NAME,
     sdev_prefix,
     OPTION_SHOW_ALT_TEMPS,
@@ -177,17 +177,9 @@ def _snapshot_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Di
     return _dev_payload(hass, entry, device_id).get("snapshot") or {}
 
 def _device_info_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dict[str, Any]:
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    name = info.get("nickname") or info.get("name") or DEFAULT_NAME
-    model = info.get("model") or info.get("deviceType") or ""
-    sw_version = info.get("firmwareRevision") or ""
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "manufacturer": MANUFACTURER,
-        "name": name,
-        "model": model,
-        "sw_version": sw_version,
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
+
 
 def _device_temp_is_f(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> bool:
     """Return True if the device's temperatureunits service is set to Fahrenheit.
@@ -1558,7 +1550,9 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
     # would otherwise render "Seconds Remaining").
     CYCLETIMER_SERVICE: [
         _SF("secondsRemaining", "timer_remaining", "S", dev_cls=SensorDeviceClass.DURATION, unit="s", label="Time Remaining"),
-        _SF("secondsElapsed",   "timer_elapsed",   "S", dev_cls=SensorDeviceClass.DURATION, unit="s", label="Time Elapsed"),
+        # Optional: a dishwasher's timers report only the time remaining.
+        _SF("secondsElapsed",   "timer_elapsed",   "S", dev_cls=SensorDeviceClass.DURATION, unit="s",
+            label="Time Elapsed", optional=True),
         _SF("secondsRemaining", "timer_end",       "E", label="Cycle End"),
     ],
     # ── battery ────────────────────────────────────────────────────────────
@@ -1932,6 +1926,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     # (no serviceType restriction) _DYN_KEYS entries in Source 2 below don't
     # recreate them under a different unique_id format (see #48).
     used_pairs: set = set()
+    # device_id -> standard services with optional fields, checked again on
+    # updates: such a field gets its sensor once the service reports it.
+    optional_services: Dict[str, list] = {}
+    existing_uids: set[str] = set()
     # (service_id, "mode") of mode services another entity shows: a select, a
     # switch, or the status sensor below. Never the generic "mode" sensor's pick.
     controlled_modes: set = set()
@@ -1940,7 +1938,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
     coordinator = bucket.get("coordinator")
     if coordinator and coordinator.data:
-        existing_uids: set[str] = {e.unique_id for e in entities if e.unique_id}
+        existing_uids.update(e.unique_id for e in entities if e.unique_id)
 
         for device_id, device_item in coordinator.data.items():
             item = device_item.get("item") or {}
@@ -2156,6 +2154,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
                 # ── standard (data-driven) sensors ─────────────────────────
                 elif stype in _STANDARD_SENSOR_SPECS:
+                    if any(f.optional for f in _STANDARD_SENSOR_SPECS[stype]):
+                        optional_services.setdefault(device_id, []).append(
+                            (service_id, dev_name, stype, sdev, dom)
+                        )
                     entities.extend(_build_standard_sensors(
                         hass, entry, device_id, service_id, dev_name, stype, existing_uids,
                         used_pairs,
@@ -2181,3 +2183,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             len(all_entities), len(entities), len(snapshot_entities),
         )
         async_add_entities(all_entities, update_before_add=False)
+
+    def _reported_sensors_listener(device_id: str):
+        @callback
+        def _add_reported() -> None:
+            new = []
+            for service_id, dev_name, stype, sdev, dom in optional_services[device_id]:
+                new.extend(_build_standard_sensors(
+                    hass, entry, device_id, service_id, dev_name, stype, existing_uids,
+                    sdev=sdev, dom=dom,
+                ))
+            if new:
+                _LOGGER.debug("[SENSOR] %s now reports %d more values", device_id[:8], len(new))
+                async_add_entities(new)
+        return _add_reported
+
+    for device_id in optional_services:
+        entry.async_on_unload(async_dispatcher_connect(
+            hass, SIGNAL_DEVICE_UPDATED.format(device_id=device_id),
+            _reported_sensors_listener(device_id),
+        ))

@@ -18,7 +18,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME
+from .device import appliance_device_info
+from .const import DOMAIN, DEFAULT_NAME
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .service_registry import (
     WATERHEATER_SERVICE,
@@ -58,18 +59,8 @@ def _store(hass: HomeAssistant, entry: ConfigEntry) -> Dict[str, Any]:
 
 
 def _device_info_for(hass, entry, device_id):
-    dev_data = (_store(hass, entry).get(device_id) or {})
-    info = dev_data.get("info") or {}
-    name = info.get("nickname") or info.get("name") or DEFAULT_NAME
-    model = info.get("model") or info.get("deviceType") or ""
-    sw_version = info.get("firmwareRevision") or ""
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "manufacturer": MANUFACTURER,
-        "name": name,
-        "model": model,
-        "sw_version": sw_version,
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
 
 
 # ---------------------------------------------------------------------------

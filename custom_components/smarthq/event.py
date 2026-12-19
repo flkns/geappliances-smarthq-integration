@@ -29,7 +29,8 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_NAME, DOMAIN, MANUFACTURER
+from .device import appliance_device_info
+from .const import DOMAIN
 from .service_registry import (
     ALERT_PREFIX,
     COMMON_ALERTS,
@@ -125,13 +126,7 @@ class SmartHQAlertEvent(EventEntity):
 
     @property
     def device_info(self) -> Dict[str, Any]:
-        info = (_store(self.hass, self._entry).get(self._device_id) or {}).get("info") or {}
-        return {
-            "identifiers": {(DOMAIN, self._device_id)},
-            "manufacturer": MANUFACTURER,
-            "name": info.get("nickname") or info.get("name") or DEFAULT_NAME,
-            "model": info.get("model") or info.get("deviceType") or "",
-        }
+        return appliance_device_info(self.hass, self._entry, self._device_id)
 
     @property
     def extra_restore_state_data(self) -> AlertEventStoredData:

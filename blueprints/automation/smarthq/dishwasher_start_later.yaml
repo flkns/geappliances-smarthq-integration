@@ -1,0 +1,63 @@
+blueprint:
+  name: SmartHQ start the dishwasher later
+  description: >-
+    Start the dishwasher at a time you choose, for example when electricity is
+    cheaper at night. Load it, set the cycle and press Remote Start on the
+    dishwasher. At the set time the automation presses Start Cycle if the
+    dishwasher is Ready to Start, and otherwise runs the actions you choose
+    for that case.
+  domain: automation
+  source_url: https://github.com/flkns/geappliances-smarthq-integration/blob/main/blueprints/automation/smarthq/dishwasher_start_later.yaml
+  input:
+    start_at:
+      name: Start at
+      default: "01:00:00"
+      selector:
+        time: {}
+    ready:
+      name: Ready to Start
+      description: The dishwasher's Ready to Start sensor.
+      selector:
+        entity:
+          filter:
+            - integration: smarthq
+              domain: binary_sensor
+    start_button:
+      name: Start Cycle button
+      description: The dishwasher's Start Cycle button.
+      selector:
+        entity:
+          filter:
+            - integration: smarthq
+              domain: button
+    started_actions:
+      name: When it starts
+      description: Optional, such as a notification.
+      default: []
+      selector:
+        action: {}
+    not_ready_actions:
+      name: When it is not ready
+      description: >-
+        Optional, such as a notification that Remote Start was not pressed or
+        the door is open.
+      default: []
+      selector:
+        action: {}
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: time
+    at: !input start_at
+actions:
+  - if:
+      - condition: state
+        entity_id: !input ready
+        state: "on"
+    then:
+      - action: button.press
+        target:
+          entity_id: !input start_button
+      - sequence: !input started_actions
+    else:
+      - sequence: !input not_ready_actions

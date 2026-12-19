@@ -18,7 +18,7 @@ from .snapshot import apply_device_item, services_from_item
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor", "number", "switch", "binary_sensor", "event", "select", "button", "climate", "water_heater", "light", "text"]
+PLATFORMS = ["sensor", "number", "switch", "binary_sensor", "event", "select", "button", "climate", "water_heater", "light", "text", "update"]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 

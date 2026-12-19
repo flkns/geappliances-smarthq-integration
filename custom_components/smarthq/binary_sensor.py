@@ -14,6 +14,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 
+from .device import appliance_device_info
 from .const import DOMAIN, sdev_prefix
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .sensor import _camel_to_words
@@ -138,7 +139,8 @@ _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
         _BF("steam",      "dws_lg_steam",       "Dishwasher Steam",       BinarySensorDeviceClass.RUNNING),
     ],
     DISHWASHER_CUSTOM_CYCLE_SERVICE: [
-        _BF("disabled", "dw_custom_cycle_disabled", "Custom Cycle Disabled", BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled", "dw_custom_cycle_disabled", "Custom Cycle Disabled", BinarySensorDeviceClass.PROBLEM,
+            optional=True),
     ],
     COFFEEBREWER_V2_SERVICE: [
         _BF("potPresent",      "coffee_pot_present",  "Pot Present",       BinarySensorDeviceClass.CONNECTIVITY, "CB"),
@@ -226,14 +228,8 @@ def _dev_payload(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dic
 
 
 def _device_info_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) -> Dict[str, Any]:
-    """Build device_info for a given deviceId."""
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "name": info.get("nickname") or info.get("model") or device_id[:8],
-        "manufacturer": "GE Appliances",
-        "model": info.get("model"),
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
 
 
 async def async_setup_entry(
@@ -300,6 +296,9 @@ async def async_setup_entry(
     # device_id -> door service ids, checked again on updates for doors that
     # report their flag only later
     door_services: Dict[str, List[str]] = {}
+    # device_id -> (service_id, serviceType) of standard services with
+    # optional fields, which get their sensor once the service reports them
+    optional_services: Dict[str, List[tuple]] = {}
     if coordinator and coordinator.data:
         coord_entities: List[BinarySensorEntity] = []
 
@@ -463,6 +462,15 @@ async def async_setup_entry(
                     coord_entities.extend(_build_standard_binary_sensors(
                         hass, entry, device_id, service_id, stype, created,
                     ))
+                    if any(f.optional for f in _STANDARD_BINARY_SPECS[stype]):
+                        optional_services.setdefault(device_id, []).append((service_id, stype))
+                    if stype in _RUN_STATE_SERVICES:
+                        uid = make_unique_id(device_id, service_id, "running")
+                        if uid not in created:
+                            created.add(uid)
+                            coord_entities.append(
+                                SmartHQRunningBinarySensor(hass, entry, device_id, service_id, uid)
+                            )
 
         if coord_entities:
             async_add_entities(coord_entities, update_before_add=True)
@@ -484,6 +492,10 @@ async def async_setup_entry(
             for service_id in door_services.get(device_id, []):
                 new_list.extend(_new_door_flag_sensors(
                     hass, entry, device_id, service_id, snap_services.get(service_id) or {}, created,
+                ))
+            for service_id, stype in optional_services.get(device_id, []):
+                new_list.extend(_build_standard_binary_sensors(
+                    hass, entry, device_id, service_id, stype, created,
                 ))
             if new_list:
                 _LOGGER.debug("[BINARY_SENSOR] add %d for %s", len(new_list), device_id[:8])
@@ -860,6 +872,65 @@ class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
             )
         )
         self.async_write_ha_state()
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+
+# Services whose runStatus / cycleIndication say whether a cycle is under way.
+_RUN_STATE_SERVICES = (DISHWASHER_STATE_V1_SERVICE, DISHWASHER_STATE_LEGACY_SERVICE)
+
+
+class SmartHQRunningBinarySensor(BinarySensorEntity):
+    """On while a dishwasher cycle is under way, paused included.
+
+    Off while the dishwasher is off, idle or standing by, or waiting for a
+    delayed start. Unknown while the service reports neither field.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Running"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, device_id: str, service_id: str, unique_id: str) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        self._service_id = service_id
+        self._attr_unique_id = unique_id
+
+    def _state(self) -> Dict[str, Any]:
+        snapshot = (_store(self.hass, self._entry).get(self._device_id) or {}).get("snapshot") or {}
+        return (snapshot.get("services") or {}).get(self._service_id) or {}
+
+    @property
+    def is_on(self) -> Optional[bool]:
+        state = self._state()
+        if "runStatus" not in state and "cycleIndication" not in state:
+            return None
+        if str(state.get("runStatus") or "").rsplit(".", 1)[-1].lower() == "delayed":
+            return False
+        return not dishwasher_is_idle(state)
+
+    @property
+    def available(self) -> bool:
+        presence = (_dev_payload(self.hass, self._entry, self._device_id).get("presence") or {}).get("presence")
+        return bool(self._state()) and presence in (None, "ONLINE")
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
 
     @callback
     def _signal_update(self) -> None:

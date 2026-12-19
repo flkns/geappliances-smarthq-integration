@@ -20,11 +20,18 @@ from typing import Any, Dict, List, Optional
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix, strip_device_name
+from .device import appliance_device_info
+from .const import (
+    DOMAIN,
+    DEFAULT_NAME,
+    sdev_prefix,
+    strip_device_name,
+)
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .dishwasher import (
     DISHWASHER_MODE_V1_SERVICE,
@@ -67,17 +74,9 @@ def _snapshot_for(hass, entry, device_id):
     return _dev_payload(hass, entry, device_id).get("snapshot") or {}
 
 def _device_info_for(hass, entry, device_id):
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    name = info.get("nickname") or info.get("name") or DEFAULT_NAME
-    model = info.get("model") or info.get("deviceType") or ""
-    sw_version = info.get("firmwareRevision") or ""
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "manufacturer": MANUFACTURER,
-        "name": name,
-        "model": model,
-        "sw_version": sw_version,
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
+
 
 # Words in a serviceDeviceType of an appliance (or part) without a cooking
 # cavity: a light there is not a "Cavity Light".
@@ -408,6 +407,7 @@ class SmartHQModeSwitch(_SmartHQSwitchBase):
             self.async_write_ha_state()
         except Exception as exc:
             _LOGGER.error("[MODE_SWITCH] Error ON %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} did not turn on: {exc}") from exc
 
     async def async_turn_off(self, **kwargs):
         _LOGGER.info("[MODE_SWITCH] OFF: %s", self._attr_name)
@@ -416,6 +416,7 @@ class SmartHQModeSwitch(_SmartHQSwitchBase):
             self.async_write_ha_state()
         except Exception as exc:
             _LOGGER.error("[MODE_SWITCH] Error OFF %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} did not turn off: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
