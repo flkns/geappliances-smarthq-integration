@@ -248,8 +248,9 @@ Entities are created at startup by inspecting each device's **Services** list fr
 
 ### Real-time Updates
 - WebSocket connection for instant device state changes
-- Automatic reconnection on connection loss (max 3 attempts with exponential backoff)
-- Persistent notification when max retries reached
+- Automatic reconnection on connection loss, retrying with a growing delay (up to 60 seconds) for as long as it takes
+- After reconnecting, every appliance is read again, so changes made while the connection was down (a door closed, a cycle finished) are not missed
+- A persistent notification after 3 failed attempts in a row, dismissed once the connection is back
 - Snapshot-based state management per service ID
 
 ### Notification / Alert Toggles
@@ -351,8 +352,8 @@ This error usually comes from the SmartHQ (GE) OAuth server, not from Home Assis
 - **Download diagnostics** lists the services that have no entity under `services_without_entities`
 
 ### WebSocket disconnections
-- Integration automatically reconnects on connection loss (up to 3 attempts)
-- After max retries, a persistent notification alerts you to manually reload the integration
+- The integration keeps reconnecting on its own, waiting up to 60 seconds between attempts, and reads every appliance again once it is back
+- After 3 failed attempts in a row a persistent notification says so; it goes away when the connection recovers
 - Check your internet connection and SmartHQ service status if reconnection fails
 
 ---

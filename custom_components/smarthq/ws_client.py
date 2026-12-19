@@ -12,6 +12,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .api import SmartHQApi
 from .dispatcher import SIGNAL_DEVICE_UPDATED
+from .snapshot import apply_device_item
 from .service_registry import POWER_USAGE_SERVICE, THERMOSTAT_SERVICE, alerts_ended_by
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ class SmartHQWebsocket:
         self._task: Optional[asyncio.Task] = None
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._stopped = asyncio.Event()
+        # Set once a connection ends: what the cloud published until the next
+        # one is lost, so the appliances are read again then.
+        self._needs_resync = False
 
     async def start(self) -> None:
         """Start the WebSocket connection."""
@@ -107,6 +111,9 @@ class SmartHQWebsocket:
                     notified_failure = False
 
                     await self._subscribe_all(ws)
+                    if self._needs_resync:
+                        self._needs_resync = False
+                        await self._resync()
 
                     loop = asyncio.get_event_loop()
                     last_activity = loop.time()
@@ -184,6 +191,7 @@ class SmartHQWebsocket:
                 backoff = min(backoff * 2, 60)
             finally:
                 self._ws = None
+                self._needs_resync = True
 
     async def _subscribe_all(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         """Subscribe to pubsub for account and all devices (strictly follow documentation)."""
@@ -1185,6 +1193,31 @@ class SmartHQWebsocket:
                     SIGNAL_DEVICE_UPDATED.format(device_id=device_id)
                 )
                 break
+
+    async def _resync(self) -> None:
+        """Read each appliance again after reconnecting.
+
+        The cloud does not replay what it published while the socket was down,
+        so a door closed or a cycle finished in that time stayed stale until
+        the appliance changed again.
+        """
+        for did in list(self._device_ids):
+            dev = self._store.get(did)
+            if not isinstance(dev, dict):
+                continue
+            try:
+                item = await self._api.async_get_device_item(did)
+                presence = await self._api.async_get_presence(did)
+            except Exception as err:  # noqa: BLE001 - one appliance must not stop the rest
+                _LOGGER.debug("[RESYNC] %s failed: %s", did[:8], err)
+                continue
+            if isinstance(presence, dict) and presence.get("presence"):
+                dev["presence"] = presence
+            if apply_device_item(dev, item):
+                services = (dev.get("snapshot") or {}).get("services") or {}
+                self._end_alerts(did, dev, list(services.values()))
+            _LOGGER.info("[RESYNC] %s read again after reconnecting", did[:8])
+            async_dispatcher_send(self.hass, SIGNAL_DEVICE_UPDATED.format(device_id=did))
 
     def _end_alerts(self, did: str, dev: Dict[str, Any], states: Iterable[Dict[str, Any]]) -> None:
         """Mark active alerts inactive when a service update reports their condition is over.

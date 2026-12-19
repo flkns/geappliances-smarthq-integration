@@ -15,6 +15,11 @@ _LOGGER = logging.getLogger(__name__)
 
 _AUTH_ERROR_CODES = ("401", "403", "invalid_grant", "invalid_token", "unauthorized")
 
+# GE's API can take seconds per request. Reading the appliances one request
+# after another made setup take over 30 seconds with three of them.
+# Nine covers three appliances' three requests each in one round.
+_MAX_PARALLEL_REQUESTS = 9
+
 
 def _is_auth_error(err: Exception) -> bool:
     """Return True if the exception indicates an authentication failure."""
@@ -44,47 +49,50 @@ class SmartHQCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             _LOGGER.error("Failed to list devices: %s", err)
             raise UpdateFailed(f"Failed to list devices: {err}")
 
-        result = {}
-        for dev in devices:
+        limit = asyncio.Semaphore(_MAX_PARALLEL_REQUESTS)
+
+        async def bounded(coro):
+            async with limit:
+                return await coro
+
+        async def load(dev: dict) -> tuple[str, dict] | None:
             did = str(dev.get("id") or dev.get("deviceId") or "")
             if not did:
-                continue
+                return None
+            # GET /v2/device/{did} (full response including services), the
+            # settings, and the presence, which is optional.
+            item, settings, presence = await asyncio.gather(
+                bounded(self.api.async_get_device_item(did)),
+                bounded(self.api.get_device_settings(did)),
+                bounded(self.api.async_get_presence(did)),
+                return_exceptions=True,
+            )
+            for failed in (item, settings):
+                if isinstance(failed, Exception):
+                    _LOGGER.warning("Failed to load device %s: %s", did, failed)
+                    return None
+            if isinstance(presence, Exception):
+                presence = {}
+            _LOGGER.debug(
+                "Loaded device %s: services=%d settings=%d",
+                did, len(item.get("services", [])), len(settings),
+            )
+            return did, {
+                "info": {
+                    "id": did,
+                    "nickname": dev.get("nickname") or dev.get("name"),
+                    "model": dev.get("model"),
+                    "deviceType": dev.get("deviceType"),
+                    "firmwareRevision": dev.get("firmwareRevision"),
+                },
+                "item": item,  # includes services array
+                "settings": settings,
+                "presence": presence,
+            }
 
-            try:
-                # GET /v2/device/{did} - full response including services
-                item = await self.api.async_get_device_item(did)
-                
-                # Settings
-                settings = await self.api.get_device_settings(did)
-                
-                # Presence (optional)
-                try:
-                    presence = await self.api.async_get_presence(did)
-                except Exception:
-                    presence = {}
-
-                result[did] = {
-                    "info": {
-                        "id": did,
-                        "nickname": dev.get("nickname") or dev.get("name"),
-                        "model": dev.get("model"),
-                        "deviceType": dev.get("deviceType"),
-                        "firmwareRevision": dev.get("firmwareRevision"),
-                    },
-                    "item": item,  # includes services array
-                    "settings": settings,
-                    "presence": presence,
-                }
-                
-                _LOGGER.debug(
-                    "Loaded device %s: services=%d settings=%d",
-                    did,
-                    len(item.get("services", [])),
-                    len(settings)
-                )
-
-            except Exception as err:
-                _LOGGER.warning("Failed to load device %s: %s", did, err)
-                continue
-
+        # Each appliance in parallel; the result keeps the account's order.
+        result = {}
+        for loaded in await asyncio.gather(*(load(dev) for dev in devices)):
+            if loaded:
+                result[loaded[0]] = loaded[1]
         return result

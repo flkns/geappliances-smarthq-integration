@@ -67,9 +67,12 @@ class SmartHQApi:
         impl = await config_entry_oauth2_flow.async_get_config_entry_implementation(
             self.hass, self.entry
         )
-        self._oauth = config_entry_oauth2_flow.OAuth2Session(
-            self.hass, self.entry, impl
-        )
+        # Another caller may have created it while this one waited. One session
+        # means one token lock, so the token is never refreshed twice at once.
+        if self._oauth is None:
+            self._oauth = config_entry_oauth2_flow.OAuth2Session(
+                self.hass, self.entry, impl
+            )
         return self._oauth
 
     # ---------- HTTP helper ----------
