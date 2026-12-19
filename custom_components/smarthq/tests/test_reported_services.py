@@ -2,7 +2,7 @@
 range reported in a diagnostics export. Service IDs are made up."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.helpers.entity import EntityCategory
@@ -445,3 +445,158 @@ def test_dishwasher_options_it_does_not_report_get_no_entities():
     binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
     assert not {"Remote Start", "Ready to Start"} & set(binary)
 
+
+
+# --- running, values reported later, firmware ----------------------------------------
+
+def test_dishwasher_running_sensor():
+    from .appliance_fixtures import dishwasher_state
+
+    hass, entry = make_hass({DISHWASHER_ID: [dishwasher_state()]}, names={DISHWASHER_ID: "Dishwasher"})
+    running = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)["Running"]
+    assert running.device_class == "running"
+    state = store_of(hass)[DISHWASHER_ID]["snapshot"]["services"]["svc-dw-state"]
+    assert running.is_on is False  # off, cycle inactive
+    for status, indication, expected in (
+        ("running", "cycle.active", True),
+        ("paused", "cycle.active", True),     # a paused cycle is still under way
+        ("delayed", "cycle.inactive", False),  # waiting for a delayed start
+        ("idle", "cycle.inactive", False),
+    ):
+        state["runStatus"] = f"cloud.smarthq.type.runstatus.{status}"
+        state["cycleIndication"] = f"cloud.smarthq.type.dishwasher.cycle.indication.{indication}"
+        assert running.is_on is expected, status
+    store_of(hass)[DISHWASHER_ID]["presence"] = {"presence": "OFFLINE"}
+    assert not running.available
+
+
+def _setup_capturing_listeners(setup, module, hass, entry):
+    """Run a platform setup; return its entities and its device-update listeners."""
+    added, listeners = [], {}
+
+    def connect(hass, signal, target):
+        listeners[signal] = target
+        return lambda: None
+
+    with patch(f"custom_components.smarthq.{module}.async_dispatcher_connect", side_effect=connect), \
+            patch("custom_components.smarthq.binary_sensor.er") as registry:
+        registry.async_entries_for_config_entry.return_value = []
+        asyncio.run(setup(hass, entry, lambda entities, **kwargs: added.extend(entities)))
+    return added, listeners
+
+
+def test_a_value_reported_later_gets_its_sensor_then():
+    from custom_components.smarthq.service_registry import CYCLETIMER_SERVICE
+
+    timer = service("svc-timer", CYCLETIMER_SERVICE, "cloud.smarthq.domain.cycle", DISHWASHER,
+                    state={"paused": False, "secondsRemaining": 0})
+    hass, entry = make_hass({DISHWASHER_ID: [timer]}, names={DISHWASHER_ID: "Dishwasher"})
+    added, listeners = _setup_capturing_listeners(sensor_setup, "sensor", hass, entry)
+    names = lambda: {_name(e) for e in added if getattr(e, "_service_id", None) == "svc-timer"}  # noqa: E731
+    assert "Time Remaining" in names() and "Time Elapsed" not in names()
+
+    store_of(hass)[DISHWASHER_ID]["snapshot"]["services"]["svc-timer"]["secondsElapsed"] = 300
+    listeners[f"smarthq_device_updated_{DISHWASHER_ID}"]()
+    assert "Time Elapsed" in names()
+    listeners[f"smarthq_device_updated_{DISHWASHER_ID}"]()  # not twice
+    assert sum(1 for e in added if _name(e) == "Time Elapsed") == 1
+
+
+def test_custom_cycle_disabled_appears_only_once_reported():
+    from custom_components.smarthq.service_registry import (
+        CMD_DISHWASHER_CUSTOM_CYCLE_SET,
+        DISHWASHER_CUSTOM_CYCLE_SERVICE,
+    )
+
+    custom = service("svc-custom", DISHWASHER_CUSTOM_CYCLE_SERVICE, "cloud.smarthq.domain.dish.custom.cycle",
+                     DISHWASHER, cmds=[CMD_DISHWASHER_CUSTOM_CYCLE_SET], state={"mode": CYCLE + "rinse"})
+    hass, entry = make_hass({DISHWASHER_ID: [custom]}, names={DISHWASHER_ID: "Dishwasher"})
+    added, listeners = _setup_capturing_listeners(binary_sensor_setup, "binary_sensor", hass, entry)
+    assert "Custom Cycle Disabled" not in {_name(e) for e in added}
+    store_of(hass)[DISHWASHER_ID]["snapshot"]["services"]["svc-custom"]["disabled"] = True
+    listeners[f"smarthq_device_updated_{DISHWASHER_ID}"]()
+    assert "Custom Cycle Disabled" in {_name(e) for e in added}
+
+
+def test_appliance_firmware_is_the_device_software_version():
+    from custom_components.smarthq.event import SmartHQAlertEvent
+    from custom_components.smarthq.service_registry import FIRMWARE_SERVICE
+
+    def firmware(sid, sdev, version):
+        return service(sid, FIRMWARE_SERVICE, "cloud.smarthq.domain.firmware", sdev,
+                       state={"versionCurrent": version, "upgradeStatus": "cloud.smarthq.type.upgrade.idle"})
+
+    hass, entry = make_hass({
+        FRIDGE_ID: [firmware("svc-fw", "cloud.smarthq.device.appliance", "45.0.13.177"),
+                    firmware("svc-wifi", "cloud.smarthq.device.wifi", "0.005.15.174")],
+        RANGE_ID: [firmware("svc-fw", "cloud.smarthq.device.appliance", "0.0.0.0")],
+    })
+    assert SmartHQAlertEvent(hass, entry, FRIDGE_ID, []).device_info["sw_version"] == "45.0.13.177"
+    assert "sw_version" not in SmartHQAlertEvent(hass, entry, RANGE_ID, []).device_info
+
+
+def test_a_refused_dishwasher_start_is_reported():
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.smarthq.button import async_setup_entry as button_setup
+    from .appliance_fixtures import dishwasher_state
+
+    hass, entry = make_hass({DISHWASHER_ID: [dishwasher_state()]}, names={DISHWASHER_ID: "Dishwasher"})
+    client = hass.data[DOMAIN][ENTRY_ID]["client"]
+    client.async_dishwasher_state_command = AsyncMock(side_effect=RuntimeError("remote start is off"))
+    start = _by_name(run_platform(button_setup, hass, entry), DISHWASHER_ID)["Start Cycle"]
+    with pytest.raises(HomeAssistantError, match="Start Cycle failed: remote start is off"):
+        asyncio.run(start.async_press())
+
+
+def test_every_platform_describes_the_appliance_alike():
+    """The device registry keeps what an entity registered last: all must agree,
+    and none may send an empty firmware."""
+    import importlib
+
+    from custom_components.smarthq.service_registry import FIRMWARE_SERVICE
+
+    firmware = service("svc-fw", FIRMWARE_SERVICE, "cloud.smarthq.domain.firmware", "cloud.smarthq.device.appliance",
+                       state={"versionCurrent": "45.0.16.214"})
+    hass, entry = make_hass({DISHWASHER_ID: [firmware], RANGE_ID: []},
+                            names={DISHWASHER_ID: "Dishwasher", RANGE_ID: "Oven"})
+    builders = [importlib.import_module(f"custom_components.smarthq.{m}")._device_info_for
+                for m in ("binary_sensor", "button", "climate", "select", "sensor", "switch", "text", "water_heater")]
+    for device_id, expected_firmware in ((DISHWASHER_ID, "45.0.16.214"), (RANGE_ID, None)):
+        infos = [build(hass, entry, device_id) for build in builders]
+        assert all(info == infos[0] for info in infos), device_id
+        assert infos[0].get("sw_version") == expected_firmware
+        assert infos[0]["manufacturer"] == "GE Appliances"
+
+
+def test_firmware_updates_are_shown_read_only():
+    from homeassistant.components.update import UpdateEntityFeature
+
+    from custom_components.smarthq.service_registry import FIRMWARE_SERVICE
+    from custom_components.smarthq.update import async_setup_entry as update_setup
+
+    def firmware(sid, part, **state):
+        return service(sid, FIRMWARE_SERVICE, "cloud.smarthq.domain.firmware", f"cloud.smarthq.device.{part}",
+                       cmds=["cloud.smarthq.command.firmware.v1.upgrade"], state=state)
+
+    idle = "cloud.smarthq.type.upgrade.idle"
+    hass, entry = make_hass({  # as a PDT755 and a PVD28 reported them
+        DISHWASHER_ID: [
+            firmware("svc-wifi", "wifi", versionCurrent="0.003.15.1", versionAvailable="0.005.15.174",
+                     upgradeStatus="cloud.smarthq.type.upgrade.available", disabled=False),
+            firmware("svc-fw", "appliance", versionCurrent="0.0.0.0", upgradeStatus=idle, disabled=True),
+        ],
+        FRIDGE_ID: [firmware("svc-fw", "appliance", versionCurrent="45.0.13.177", upgradeStatus=idle, disabled=True)],
+    })
+    updates = {(e._device_id, e._attr_name): e for e in run_platform(update_setup, hass, entry)}
+    assert set(updates) == {(DISHWASHER_ID, "Wi-Fi Firmware"), (FRIDGE_ID, "Firmware")}  # no 0.0.0.0
+
+    wifi = updates[(DISHWASHER_ID, "Wi-Fi Firmware")]
+    assert (wifi.installed_version, wifi.latest_version) == ("0.003.15.1", "0.005.15.174")
+    assert wifi.release_summary.startswith("Install it") and not wifi.in_progress
+    assert not wifi.supported_features & UpdateEntityFeature.INSTALL  # read-only
+
+    fridge = updates[(FRIDGE_ID, "Firmware")]
+    assert fridge.installed_version == fridge.latest_version == "45.0.13.177"
+    assert fridge.release_summary is None

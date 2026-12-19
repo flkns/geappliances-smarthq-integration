@@ -218,7 +218,7 @@ Each entity appears when the model publishes the service behind it.
 - **Buttons**: Start Cycle, Stop Cycle, Pause Cycle (when the dishwasher accepts remote start)
 - **Sensors**: Run status, Cycle indication, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), Delay Remaining and Delay Ends for a delayed start, Pods Remaining, rinse aid status, Signal Strength. Cycle End is unknown while the dishwasher is idle, paused or offline: an idle dishwasher still reports the length of the cycle it has selected as its time remaining.
 - **Switches**: UltraFresh Fan, Sound, Sabbath, control lock
-- **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle. Ready to Start and Remote Start show whether a cycle can be started from Home Assistant (Remote Start pressed on the dishwasher, door closed).
+- **Binary Sensors**: **Running** is on while a cycle is under way (paused included) and off while the dishwasher is idle or waiting for a delayed start. Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle. Ready to Start and Remote Start show whether a cycle can be started from Home Assistant (Remote Start pressed on the dishwasher, door closed).
 - **Cycle options**: Wash Zone, Wash Temp and Heated Dry selects and Bottle Jets, Steam and Silverware Jets switches show the options of the cycle set on the dishwasher, for the options the model reports. Changing one sends that cycle again with its options. Each offers only what the current cycle takes, and is unavailable while the cycle takes no such option (Rinse has no heated dry). GE does not document this command; if the dishwasher refuses a change, Home Assistant shows its answer. Please report it in an issue.
 
 ### Range / Oven (e.g. GE Profile PHS930YPFS)
@@ -288,6 +288,7 @@ Ready-made automations live in [`blueprints/automation/smarthq`](https://github.
 | Appliance alert | an appliance sends an alert you choose: `endofcycle` (dishwasher finished), `endofcycle.preheat` (oven preheated), `door.alarm.freezer`, ... | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_alert.yaml) |
 | Door left open | a door stays open longer than you choose (5 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fdoor_left_open.yaml) |
 | Water filter | Water Filter Status changes to Expiring Soon, Expired or Leak | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fwater_filter.yaml) |
+| Start the dishwasher later | at a time you choose (01:00 by default) it presses Start Cycle if the dishwasher is Ready to Start, or runs other actions if not. Load it, set the cycle and press Remote Start first | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fdishwasher_start_later.yaml) |
 | Appliance offline | an appliance's Connection sensor stays off (15 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_offline.yaml) |
 
 ### Energy Dashboard
@@ -295,6 +296,9 @@ The refrigerator's and dishwasher's **Energy Meter** sensors count total energy,
 
 ### Connection
 Each appliance has a **Connection** binary sensor (diagnostic) that is off while SmartHQ reports the appliance offline. Its other entities keep their last values then.
+
+### Firmware and reported values
+An appliance's firmware version (from its firmware service, not the Wi-Fi module's) shows on its device page. Each part that reports a version, the appliance and its Wi-Fi module, also has a **Firmware** / **Wi-Fi Firmware** update entity, so firmware GE offers shows under **Settings** → **Updates**. Install it in the SmartHQ app: the integration does not send firmware commands. Values an appliance may never report, such as a dishwasher timer's elapsed time, get an entity only once the appliance reports them, so they don't sit unavailable.
 
 ### Entity Platforms
 | Platform | Purpose |
@@ -305,11 +309,12 @@ Each appliance has a **Connection** binary sensor (diagnostic) that is off while
 | **switch** | On/off toggles (lock, light, smoke) + notification alert toggles |
 | **select** | Cooking/laundry modes, brew settings, temperature units |
 | **number** | Adjustable setpoints (temperature, timer, smoke level) |
-| **button** | Action commands (Start, Stop, Firmware Update) |
+| **button** | Action commands (Start, Stop) |
 | **climate** | HVAC-style temperature control |
 | **water_heater** | Water heater control |
 | **light** | Cavity light with brightness |
 | **text** | Free-text input fields |
+| **update** | Firmware of each appliance and its Wi-Fi module, read-only |
 
 ---
 
@@ -317,6 +322,8 @@ Each appliance has a **Connection** binary sensor (diagnostic) that is off while
 
 ### Download Diagnostics
 **Settings** → **Devices & services** → **SmartHQ** → ⋮ → **Download diagnostics** saves a JSON file covering every appliance; the same menu on a device page saves one appliance. For each appliance it lists every service the v2 API publishes (type, domain, service device type, supported commands, config and current state) with the entities created from it, then `services_without_entities`: the services the integration does not turn into entities yet. Attach the file when you ask for support for a feature.
+
+Each appliance also has a `calculated_metrics` entry: what GE's calculated-metrics endpoint returns for it. Nothing uses it yet; if it holds power data, the integration can add power sensors.
 
 Serial numbers, MAC and e-mail addresses, tokens and long IDs are replaced with `**REDACTED**`, and the OAuth tokens are left out. Read the file before you share it.
 

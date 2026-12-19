@@ -10,6 +10,7 @@ The config entry's data, which holds the OAuth tokens, is left out.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -221,19 +222,31 @@ def _device_data(
     }
 
 
+async def _calculated_metrics(bucket: dict, device_id: str) -> Any:
+    """What GE's instant calculated-metrics endpoint returns for the appliance.
+
+    Nothing reads it yet. It may hold power use, which the integration could
+    then show; the export says whether it does.
+    """
+    api = bucket.get("api")
+    try:
+        return redact(await asyncio.wait_for(api.async_get_instant_metrics(device_id), timeout=15))
+    except Exception as err:  # noqa: BLE001 - reported in the export, nothing more
+        return {"error": f"{type(err).__name__}: {err}"[:300]}
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Every appliance on the account."""
     bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
     store = bucket.get("store") or {}
-    return {
-        "devices": [
-            _device_data(hass, entry, bucket, device_id)
-            for device_id, dev in store.items()
-            if isinstance(dev, dict)
-        ]
-    }
+    device_ids = [device_id for device_id, dev in store.items() if isinstance(dev, dict)]
+    devices = [_device_data(hass, entry, bucket, device_id) for device_id in device_ids]
+    metrics = await asyncio.gather(*(_calculated_metrics(bucket, did) for did in device_ids))
+    for device, probe in zip(devices, metrics):
+        device["calculated_metrics"] = probe
+    return {"devices": devices}
 
 
 async def async_get_device_diagnostics(
@@ -246,4 +259,6 @@ async def async_get_device_diagnostics(
     )
     if not device_id or not isinstance((bucket.get("store") or {}).get(device_id), dict):
         return {"error": "This appliance is not loaded."}
-    return _device_data(hass, entry, bucket, device_id)
+    data = _device_data(hass, entry, bucket, device_id)
+    data["calculated_metrics"] = await _calculated_metrics(bucket, device_id)
+    return data

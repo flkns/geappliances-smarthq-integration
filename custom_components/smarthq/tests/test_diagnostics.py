@@ -258,3 +258,19 @@ def test_cycle_services_are_credited_to_the_select_built_from_them():
         "svc-cycle-normal": ["select.dishwasher_cycle"],
         "svc-cycle-heavy": ["select.dishwasher_cycle"],
     }
+
+
+def test_export_shows_what_the_calculated_metrics_endpoint_returns():
+    from unittest.mock import AsyncMock
+
+    hass, entry = _hass()
+    api = hass.data[DOMAIN]["test-entry"]["api"]
+    api.async_get_instant_metrics = AsyncMock(side_effect=lambda did: (
+        {"data": [{"deviceId": did, "power": 85.5}]} if did == FRIDGE else {}))
+    devices = _run(async_get_config_entry_diagnostics, hass, entry)["devices"]
+    assert devices[0]["calculated_metrics"] == {"data": [{"deviceId": REDACTED, "power": 85.5}]}
+    assert devices[1]["calculated_metrics"] == {}
+
+    api.async_get_instant_metrics = AsyncMock(side_effect=RuntimeError("POST -> 400: bad body"))
+    devices = _run(async_get_config_entry_diagnostics, hass, entry)["devices"]
+    assert devices[0]["calculated_metrics"] == {"error": "RuntimeError: POST -> 400: bad body"}

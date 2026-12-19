@@ -4,7 +4,6 @@ Entity registration is driven entirely by coordinator.data[device_id]["item"]["s
 
 Service → entity mapping:
   trigger                          → SmartHQTriggerButton   (trigger.do)
-  firmware.v1 + CMD_FIRMWARE_UPGRADE → SmartHQFirmwareUpgradeButton
   temperature (refrigerator.hotwater) → SmartHQHotWaterPresetButton (Cocoa/Tea/Soup)
   coffeebrewer.v1/.v2              → SmartHQCoffeeBrewerButton (start + stop)
   cooking.mode.v1 (with food doms) → SmartHQStartCookingButton (send pending params)
@@ -17,11 +16,12 @@ from typing import Any, Dict, List, Optional, Set
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix
+from .device import appliance_device_info
+from .const import DOMAIN, DEFAULT_NAME, sdev_prefix
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .service_registry import (
     TRIGGER_SERVICE,
@@ -35,7 +35,6 @@ from .service_registry import (
     DISHWASHER_STATE_V1_SERVICE,
     DISHDRAWER_STATE_LEGACY_SERVICE,
     CMD_TRIGGER_DO,
-    CMD_FIRMWARE_UPGRADE,
     CMD_COOKING_MODE_SET,
     CMD_COOKING_MODE_START,
     CMD_DISHWASHER_STATE_START,
@@ -117,17 +116,8 @@ def _snapshot_for(hass, entry, device_id):
     return _dev_payload(hass, entry, device_id).get("snapshot") or {}
 
 def _device_info_for(hass, entry, device_id):
-    info = _dev_payload(hass, entry, device_id).get("info") or {}
-    name = info.get("nickname") or info.get("name") or DEFAULT_NAME
-    model = info.get("model") or info.get("deviceType") or ""
-    sw_version = info.get("firmwareRevision") or ""
-    return {
-        "identifiers": {(DOMAIN, device_id)},
-        "manufacturer": MANUFACTURER,
-        "name": name,
-        "model": model,
-        "sw_version": sw_version,
-    }
+    """The appliance's device; see device.py."""
+    return appliance_device_info(hass, entry, device_id)
 
 
 # ---------------------------------------------------------------------------
@@ -404,8 +394,7 @@ class SmartHQTriggerButton(_SmartHQButtonBase):
     async def async_press(self) -> None:
         client = self._client or _bucket(self.hass, self._entry).get("client")
         if not client:
-            _LOGGER.error("[TRIGGER] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected.")
         try:
             await client.async_send_service_command(
                 device_id=self._device_id,
@@ -416,6 +405,7 @@ class SmartHQTriggerButton(_SmartHQButtonBase):
             _LOGGER.info("[TRIGGER] ✓ Sent trigger.do for %s", self._attr_name)
         except Exception as exc:
             _LOGGER.error("[TRIGGER] ✗ Failed for %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
@@ -438,8 +428,7 @@ class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
     async def async_press(self) -> None:
         client = self._client or _bucket(self.hass, self._entry).get("client")
         if not client:
-            _LOGGER.error("[HOTWATER_PRESET] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected.")
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
         svc = (snap.get("services") or {}).get(self._service_id) or {}
         try:
@@ -452,33 +441,7 @@ class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
             _LOGGER.info("[HOTWATER_PRESET] ✓ Sent %s°F for %s", self._fahrenheit, self._attr_name)
         except Exception as exc:
             _LOGGER.error("[HOTWATER_PRESET] ✗ Failed for %s: %s", self._attr_name, exc)
-
-
-class SmartHQFirmwareUpgradeButton(_SmartHQButtonBase):
-    """Button to initiate a firmware upgrade."""
-
-    _attr_icon = "mdi:update"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_entity_registry_enabled_default = False
-
-    def __init__(self, hass, entry, client, device_id, service_id,
-                 dev_name, unique_id):
-        super().__init__(hass, entry, device_id, dev_name, unique_id)
-        self._client = client
-        self._service_id = service_id
-        self._attr_name = "Start Firmware Upgrade"
-
-    async def async_press(self) -> None:
-        if self._client:
-            await self._client.async_send_service_command(
-                device_id=self._device_id,
-                service_id=self._service_id,
-                command_type=CMD_FIRMWARE_UPGRADE,
-                params={},
-            )
-            _LOGGER.info("[FW_UPGRADE] Sent firmware.v1.upgrade for %s", self._attr_name)
-        else:
-            _LOGGER.error("[FW_UPGRADE] WebSocket client not available")
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 class SmartHQCoffeeBrewerButton(_SmartHQButtonBase):
@@ -498,8 +461,7 @@ class SmartHQCoffeeBrewerButton(_SmartHQButtonBase):
         bucket = _bucket(self.hass, self._entry)
         api = self._api or bucket.get("api")
         if not api:
-            _LOGGER.error("[COFFEE] API not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected.")
 
         # Retrieve service metadata before building parameterized commands.
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
@@ -593,8 +555,7 @@ class SmartHQStartCookingButton(_SmartHQButtonBase):
         bucket = _bucket(self.hass, self._entry)
         client = self._client or bucket.get("client")
         if not client:
-            _LOGGER.error("[START_COOKING] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected.")
 
         pending_modes = bucket.get("pending_cook_modes") or {}
         mode_info = pending_modes.get(self._device_id) or {}
@@ -621,8 +582,7 @@ class SmartHQStartCookingButton(_SmartHQButtonBase):
                     break
 
         if not mode_token:
-            _LOGGER.error("[START_COOKING] No cook mode selected or active")
-            return
+            raise HomeAssistantError("Choose a cook mode first.")
 
         # ── Warm mode: read cavity temp & cook time from warm.auto snapshot ─
         # For cooking.warm, the temperature/time come from warm.auto services,
@@ -686,6 +646,7 @@ class SmartHQStartCookingButton(_SmartHQButtonBase):
 
         except Exception as exc:
             _LOGGER.error("[START_COOKING] Failed: %s", exc, exc_info=True)
+            raise HomeAssistantError(f"Start Cooking failed: {exc}") from exc
 
     async def _send_auto_warm_params(self, client) -> None:
         """Send warm.auto temperature and duration via their own service commands."""
@@ -780,6 +741,9 @@ class SmartHQDishwasherStateButton(_SmartHQButtonBase):
             )
         except Exception as exc:
             _LOGGER.error("[DISHWASHER_BTN] Failed: %s", exc, exc_info=True)
+            # Surfaced so the user, or an automation pressing it, sees the
+            # dishwasher did not start or stop.
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -807,3 +771,4 @@ class SmartHQAdvantiumButton(_SmartHQButtonBase):
             )
         except Exception as exc:
             _LOGGER.error("[ADVANTIUM_BTN] Failed: %s", exc, exc_info=True)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
