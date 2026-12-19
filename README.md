@@ -395,6 +395,14 @@ Contributions are welcome! Because entity creation is fully service-driven, addi
 2. Adding the service type constants to `service_registry.py`
 3. Adding the entity creation logic to the relevant platform file
 
+A **Download diagnostics** file from someone who owns the appliance shows its services and which of them have no entity yet.
+
+Run the tests with Home Assistant, pytest and pytest-asyncio installed:
+
+```bash
+pytest custom_components/smarthq/tests -p asyncio --asyncio-mode=auto
+```
+
 ---
 
 ## Credits
