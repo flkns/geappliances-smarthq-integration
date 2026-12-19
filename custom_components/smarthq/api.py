@@ -3,8 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
-import aiohttp
+from typing import Any, Dict, List, Optional
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_entry_oauth2_flow
@@ -17,7 +16,6 @@ from .const import (
     DEVICE_SETTING_DETAIL_URL,
     INSTANT_METRICS_URL,
     HISTORY_METRICS_URL,
-    DEVICE_ITEM_URL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,9 +65,12 @@ class SmartHQApi:
         impl = await config_entry_oauth2_flow.async_get_config_entry_implementation(
             self.hass, self.entry
         )
-        self._oauth = config_entry_oauth2_flow.OAuth2Session(
-            self.hass, self.entry, impl
-        )
+        # Another caller may have created it while this one waited. One session
+        # means one token lock, so the token is never refreshed twice at once.
+        if self._oauth is None:
+            self._oauth = config_entry_oauth2_flow.OAuth2Session(
+                self.hass, self.entry, impl
+            )
         return self._oauth
 
     # ---------- HTTP helper ----------
@@ -301,67 +302,7 @@ class SmartHQApi:
 
         return {}
 
-    # ---------- Service states (query state per service if possible) ----------
-    async def async_get_all_service_states(self, device_id: str) -> Dict[str, Any]:
-        """
-        Try available service list endpoints, then query /state for each service and combine.
-        """
-        # 1) Candidate service list endpoints
-        list_urls = [
-            f"https://client.mysmarthq.com/v2/device/{device_id}/service",
-            f"https://client.mysmarthq.com/v2/device/{device_id}/services",
-            f"https://client.mysmarthq.com/v2/service?deviceId={device_id}",
-        ]
-        services: List[Dict[str, Any]] = []
-        for url in list_urls:
-            try:
-                raw = await self._request_json("GET", url)
-            except SmartHQError as e:
-                _LOGGER.debug("service list GET %s failed for %s: %s", url, device_id, e)
-                continue
 
-            # Standardize
-            if isinstance(raw, list):
-                services = [x for x in raw if isinstance(x, dict)]
-            elif isinstance(raw, dict):
-                for k in ("items", "services", "data", "result"):
-                    v = raw.get(k)
-                    if isinstance(v, list):
-                        services = [x for x in v if isinstance(x, dict)]
-                        break
-
-            if services:
-                break
-
-        if not services:
-            return {}
-
-    # 2) Query state for each service
-    async def _fetch_state(self, s: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
-        sid = str(s.get("id") or s.get("serviceId") or "")
-        if not sid:
-            return ("", {})
-        # Candidate state endpoints
-        state_urls = [
-            f"https://client.mysmarthq.com/v2/service/{sid}/state",
-            f"https://client.mysmarthq.com/v2/service/{sid}",
-        ]
-        for su in state_urls:
-            try:
-                st = await self._request_json("GET", su)
-            except SmartHQError:
-                continue
-            if isinstance(st, dict) and st:
-                return (sid, st)
-            if isinstance(st, dict):
-                for k in ("data", "result", "item"):
-                    v = st.get(k)
-                    if isinstance(v, dict) and v:
-                        return (sid, v)
-        return (sid, {})
-
-        results = await _gather_limited([_fetch_state(s) for s in services], limit=4)
-        return {sid: st for sid, st in results if sid}
 
     # ---------- Settings (detail + normalize) ----------
     async def get_device_settings(self, device_id: str) -> List[Dict[str, Any]]:
@@ -621,18 +562,6 @@ class SmartHQApi:
         """Alias for async_set_setting - update a boolean setting."""
         return await self.async_set_setting(device_id, setting_id, enabled)
     
-    async def async_get_device_item(self, device_id: str) -> dict:
-        """
-        GET /v2/device/{device_id}
-        Get device meta + services[] + each service.state entirely.
-        """
-        url = f"{DEVICES_URL}/{device_id}"
-        try:
-            data = await self._request_json("GET", url)
-        except SmartHQError as e:
-            _LOGGER.warning("device item failed for %s: %s", device_id, e)
-            return {}
-        return data if isinstance(data, dict) else {}
         
     # Single device snapshot: contains services array and each service.state
     async def async_get_device_item(self, device_id: str) -> dict:
@@ -647,111 +576,7 @@ class SmartHQApi:
         # Usually {"state": {...}, ...} format
         return data.get("state", data) if isinstance(data, dict) else {}
 
-    # Helper to create serviceId -> state mapping from snapshot (for diagnostics)
-    @staticmethod
-    def extract_service_states_map(device_item: dict) -> dict[str, dict]:
-        out: dict[str, dict] = {}
-        for svc in (device_item or {}).get("services", []) or []:
-            sid = str(svc.get("serviceId") or "")
-            if sid:
-                out[sid] = svc.get("state") or {}
-        return out
-    def build_snapshot_index(item: dict) -> dict:
-        """Convert services array to {serviceId: state}, {(type,domain): serviceId}."""
-        services = item.get("services") or []
-        svc_states: dict[str, dict] = {}
-        index: dict[tuple[str, str], str] = {}
-        for s in services:
-            sid = str(s.get("serviceId") or "")
-            stype = str(s.get("serviceType") or "")
-            dtype = str(s.get("domainType") or "")
-            state = s.get("state") or {}
-            if sid:
-                svc_states[sid] = state
-            if stype and dtype and sid:
-                index[(stype, dtype)] = sid
-        return {"raw": item, "services": svc_states, "index": index}
 
-    async def send_command(self, appliance_id: str, command: dict) -> bool:
-        """Send a control command to an appliance."""
-        try:
-            url = f"{self.base_url}/v1/appliance/{appliance_id}/control"
-            headers = {
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json"
-            }
-            
-            async with self.session.post(url, json=command, headers=headers) as response:
-                if response.status == 200:
-                    _LOGGER.debug(f"Command sent successfully to {appliance_id}: {command}")
-                    return True
-                else:
-                    error_text = await response.text()
-                    _LOGGER.error(f"Failed to send command: {response.status} - {error_text}")
-                    return False
-        except Exception as e:
-            _LOGGER.error(f"Error sending command: {e}")
-            return False
 
-    async def set_erd_value(self, appliance_id: str, erd_code: str, erd_value: any) -> bool:
-        """Set an ERD (Electronic Refrigerator Data) value for an appliance."""
-        command = {
-            "kind": "appliance#applianceCommand",
-            "code": erd_code,
-            "value": erd_value
-        }
-        return await self.send_command(appliance_id, command)
 
-    async def set_auto_warm(self, device_id: str, enabled: bool) -> bool:
-        """Set auto warm mode."""
-        try:
-            if not self.ws or self.ws.closed:
-                _LOGGER.warning("WebSocket not connected, reconnecting...")
-                await self.connect_websocket()
-            
-            # Generate Auto Warm setting command
-            command = {
-                "kind": "publish#erd",
-                "id": f"auto_warm_{device_id}_{enabled}",
-                "request": {
-                    "host": device_id,
-                    "method": "UPDATE",
-                    "path": "/erd/0x29",  # Auto Warm ERD code
-                    "data": {
-                        "erd_code": "0x29",
-                        "erd_value": 1 if enabled else 0
-                    }
-                }
-            }
-            
-            _LOGGER.debug(f"Sending auto warm command: {command}")
-            await self.ws.send_json(command)
-            
-            # Wait for response (5 second timeout)
-            response = await asyncio.wait_for(
-                self._wait_for_response(command["id"]),
-                timeout=5.0
-            )
-            
-            if response and response.get("success"):
-                _LOGGER.info(f"Auto warm set to {enabled} for device {device_id}")
-                return True
-            else:
-                _LOGGER.error(f"Failed to set auto warm: {response}")
-                return False
-                
-        except asyncio.TimeoutError:
-            _LOGGER.error("Timeout waiting for auto warm response")
-            return False
-        except Exception as e:
-            _LOGGER.error(f"Error setting auto warm: {e}")
-            return False
 
-    async def _wait_for_response(self, request_id: str):
-        """Wait for a specific response."""
-        # Wait for response logic (no modification needed if already implemented)
-        for _ in range(50):  # Check every 0.1s for 5 seconds
-            if hasattr(self, '_responses') and request_id in self._responses:
-                return self._responses.pop(request_id)
-            await asyncio.sleep(0.1)
-        return None

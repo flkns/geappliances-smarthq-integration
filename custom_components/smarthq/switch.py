@@ -15,7 +15,7 @@ ServiceTypes NOT in SERVICE_MAPPING are silently ignored (allowlist approach).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
@@ -26,6 +26,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix, strip_device_name
 from .dispatcher import SIGNAL_DEVICE_UPDATED
+from .dishwasher import (
+    DISHWASHER_MODE_V1_SERVICE,
+    OPTION_TOGGLES,
+    async_send_options,
+    current_cycle,
+    cycle_accepts,
+    state_service,
+)
 from .service_registry import (
     TOGGLE_SERVICE,
     MODE_SERVICE,
@@ -229,6 +237,17 @@ async def async_setup_entry(hass, entry, async_add_entities):
                     label=label, dom=dom,
                     unique_id=make_unique_id(device_id, service_id, "laundry_toggle_v2"),
                 ))
+
+        # ── dishwasher cycle options: bottle jets, steam, silverware jets ─
+        if any(isinstance(s, dict) and s.get("serviceType") == DISHWASHER_MODE_V1_SERVICE
+               for s in services_list):
+            state_sid, dw_state = state_service(_snapshot_for(hass, entry, device_id).get("services") or {})
+            for key in OPTION_TOGGLES:
+                if state_sid and key in dw_state:
+                    entities.append(SmartHQDishwasherOptionSwitch(
+                        hass, entry, ws, device_id, state_sid, key,
+                        make_unique_id(device_id, state_sid, f"dw_option_{key}"),
+                    ))
 
         # ── Settings-based BOOLEAN notification/alert switches ──────────
         settings_list = device_item.get("settings") or []
@@ -594,3 +613,85 @@ class SmartHQSettingSwitch(SwitchEntity):
             if isinstance(s, dict) and s.get("id") == self._rule_id:
                 s["current"] = value
                 return
+
+
+_TOGGLE_ICONS = {
+    "bottleWash": "mdi:bottle-wine-outline",
+    "steam": "mdi:weather-fog",
+    "silverwareWash": "mdi:silverware-fork-knife",
+}
+
+
+class SmartHQDishwasherOptionSwitch(SwitchEntity):
+    """An on/off option of the cycle set on the dishwasher: bottle jets, steam
+    or silverware jets.
+
+    Unavailable while the current cycle takes no such option. A change sends
+    the cycle again with its options; see dishwasher.py.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, hass, entry, client, device_id, service_id, key, unique_id):
+        self.hass = hass
+        self._entry = entry
+        self._client = client
+        self._device_id = device_id
+        self._service_id = service_id
+        self._key = key
+        self._attr_name = OPTION_TOGGLES[key]
+        self._attr_icon = _TOGGLE_ICONS.get(key)
+        self._attr_unique_id = unique_id
+
+    def _services(self) -> Dict[str, Any]:
+        return _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+
+    def _state(self) -> Dict[str, Any]:
+        return self._services().get(self._service_id) or {}
+
+    def _cycle(self) -> Dict[str, Any]:
+        services = self._services()
+        return current_cycle(services, services.get(self._service_id) or {})[1]
+
+    @property
+    def available(self) -> bool:
+        presence = (_dev_payload(self.hass, self._entry, self._device_id).get("presence") or {}).get("presence")
+        if presence and presence != "ONLINE":
+            return False
+        if self._key not in self._state():
+            return False
+        cycle = self._cycle()
+        return not cycle or cycle_accepts(cycle, self._key)
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def is_on(self) -> Optional[bool]:
+        value = self._state().get(self._key)
+        return value if isinstance(value, bool) else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await async_send_options(
+            self._client, self._device_id, self._services(), {self._key: True}, self._attr_name
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await async_send_options(
+            self._client, self._device_id, self._services(), {self._key: False}, self._attr_name
+        )

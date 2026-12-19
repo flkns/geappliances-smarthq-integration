@@ -14,6 +14,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN
 from .coordinator import SmartHQCoordinator
+from .snapshot import apply_device_item, services_from_item
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,35 +57,6 @@ def _diagnose_service_details(services: Any, domain_contains: str) -> str:
     return "[SERVICE CONFIG]\n" + "\n".join(blocks)
 
 
-def _services_from_item(item: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[Any, str]]:
-    """Snapshot services and index from a GET /v2/device response.
-
-    services: {serviceId: state, plus serviceType, domainType and, when given,
-    serviceDeviceType, label, name and config}; the same shape ws_client.py
-    keeps. index: {(serviceType, domainType): serviceId}.
-    """
-    services_map: Dict[str, Any] = {}
-    index_map: Dict[Any, str] = {}
-    for svc in item.get("services") or []:
-        if not isinstance(svc, dict):
-            continue
-        sid = str(svc.get("serviceId") or "")
-        stype = str(svc.get("serviceType") or "")
-        dtype = str(svc.get("domainType") or "")
-        state = svc.get("state") or {}
-        if sid:
-            full_state = dict(state) if isinstance(state, dict) else {}
-            full_state["serviceType"] = stype
-            full_state["domainType"] = dtype
-            for key in ("serviceDeviceType", "label", "name", "config"):
-                if key in svc:
-                    full_state[key] = svc[key]
-            services_map[sid] = full_state
-        if stype and dtype and sid:
-            index_map[(stype, dtype)] = sid
-    return services_map, index_map
-
-
 async def _async_refresh_presence(api, store: Dict[str, Any], device_id: str) -> bool:
     """Read an appliance's presence again. True when it changed.
 
@@ -103,13 +75,7 @@ async def _async_refresh_presence(api, store: Dict[str, Any], device_id: str) ->
         return False
     dev["presence"] = presence
     if presence.get("presence") == "ONLINE":
-        item = await api.async_get_device_item(device_id)
-        if isinstance(item, dict) and isinstance(item.get("services"), list):
-            services, index = _services_from_item(item)
-            snapshot = dev.setdefault("snapshot", {})
-            snapshot["raw"] = item
-            snapshot.setdefault("services", {}).update(services)
-            snapshot.setdefault("index", {}).update(index)
+        apply_device_item(dev, await api.async_get_device_item(device_id))
     return True
 
 
@@ -193,7 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         
         # Extract services from GET /v2/device/{did} response
         item = payload.get("item") or {}
-        services_map, index_map = _services_from_item(item)
+        services_map, index_map = services_from_item(item)
         
         snapshot = {
             "raw": item,

@@ -1,0 +1,40 @@
+blueprint:
+  name: SmartHQ door left open
+  description: >-
+    Run actions when a refrigerator, freezer, convertible drawer or dishwasher
+    door stays open longer than you choose.
+  domain: automation
+  source_url: https://github.com/flkns/geappliances-smarthq-integration/blob/main/blueprints/automation/smarthq/door_left_open.yaml
+  input:
+    doors:
+      name: Doors
+      description: One or more SmartHQ door sensors, for example the freezer door.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: smarthq
+              domain: binary_sensor
+              device_class: door
+    open_for:
+      name: Open for
+      default:
+        minutes: 5
+      selector:
+        duration: {}
+    actions:
+      name: Actions
+      description: >-
+        What to do, such as send a notification. The open door is
+        {{ trigger.to_state.name }}.
+      selector:
+        action: {}
+mode: parallel
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input doors
+    from: "off"
+    to: "on"
+    for: !input open_for
+actions: !input actions

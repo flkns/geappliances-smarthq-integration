@@ -18,12 +18,22 @@ from typing import Any, Dict, List, Optional
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, MANUFACTURER, DEFAULT_NAME, sdev_prefix, strip_device_name, domain_words
 from .dispatcher import SIGNAL_DEVICE_UPDATED, SIGNAL_COOK_MODE_CHANGED
+from .dishwasher import (
+    OPTION_CHOICES,
+    async_send_options,
+    choices,
+    current_cycle,
+    cycle_accepts,
+    option_value_name,
+    state_service,
+)
 from .service_registry import (
     DISHWASHER_STATE_SERVICE,
     MODE_SERVICE,
@@ -728,6 +738,15 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 all_svcs=dishwasher_mode_svcs,
                 unique_id=make_unique_id(device_id, device_id, "dishwasher_mode"),
             ))
+            # The cycle's options that have a choice: wash zone, wash
+            # temperature, heated dry (for those the dishwasher reports).
+            state_sid, dw_state = state_service(_snapshot_for(hass, entry, device_id).get("services") or {})
+            for key in OPTION_CHOICES:
+                if state_sid and key in dw_state:
+                    entities.append(SmartHQDishwasherOptionSelect(
+                        hass, entry, client, device_id, state_sid, key,
+                        make_unique_id(device_id, state_sid, f"dw_option_{key}"),
+                    ))
 
         # ── aggregate dishdrawer.mode.legacy → cycle select + option select ──
         if dishdrawer_mode_legacy_svcs:
@@ -2314,6 +2333,97 @@ class SmartHQDishwasherModeSelect(SelectEntity):
     @callback
     def _signal_update(self) -> None:
         self.async_write_ha_state()
+
+
+_OPTION_ICONS = {
+    "washZone": "mdi:dishwasher",
+    "washTemp": "mdi:thermometer-water",
+    "heatedDry": "mdi:heat-wave",
+}
+
+
+class SmartHQDishwasherOptionSelect(SelectEntity):
+    """An option of the cycle set on the dishwasher: wash zone, wash temperature
+    or heated dry.
+
+    Offers the values the current cycle takes, and is unavailable while the
+    cycle takes no such option (Rinse has no heated dry). A change sends the
+    cycle again with its options; see dishwasher.py.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, hass, entry, client, device_id, service_id, key, unique_id):
+        self.hass = hass
+        self._entry = entry
+        self._client = client
+        self._device_id = device_id
+        self._service_id = service_id
+        self._key = key
+        self._attr_name = OPTION_CHOICES[key]
+        self._attr_icon = _OPTION_ICONS.get(key)
+        self._attr_unique_id = unique_id
+
+    def _services(self) -> Dict[str, Any]:
+        return _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+
+    def _state(self) -> Dict[str, Any]:
+        return self._services().get(self._service_id) or {}
+
+    def _cycle(self) -> Dict[str, Any]:
+        services = self._services()
+        return current_cycle(services, services.get(self._service_id) or {})[1]
+
+    @property
+    def available(self) -> bool:
+        presence = (_dev_payload(self.hass, self._entry, self._device_id).get("presence") or {}).get("presence")
+        if presence and presence != "ONLINE":
+            return False
+        if self._key not in self._state():
+            return False
+        cycle = self._cycle()
+        return not cycle or cycle_accepts(cycle, self._key)
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def options(self) -> List[str]:
+        names = [option_value_name(value) for value in choices(self._cycle(), self._key)]
+        names = [name for name in names if name]
+        current = self.current_option
+        if current and current not in names:
+            names.append(current)
+        return names
+
+    @property
+    def current_option(self) -> Optional[str]:
+        return option_value_name(self._state().get(self._key))
+
+    async def async_select_option(self, option: str) -> None:
+        value = next(
+            (v for v in choices(self._cycle(), self._key) if option_value_name(v) == option), None
+        )
+        if value is None:
+            raise HomeAssistantError(f"The current cycle has no {self._attr_name} {option}.")
+        await async_send_options(
+            self._client, self._device_id, self._services(), {self._key: value}, self._attr_name
+        )
 
 
 class SmartHQGenericModeSelect(SelectEntity):

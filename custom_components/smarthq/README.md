@@ -219,7 +219,7 @@ Each entity appears when the model publishes the service behind it.
 - **Sensors**: Run status, Cycle indication, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), Delay Remaining and Delay Ends for a delayed start, Pods Remaining, rinse aid status, Signal Strength. Cycle End is unknown while the dishwasher is idle, paused or offline: an idle dishwasher still reports the length of the cycle it has selected as its time remaining.
 - **Switches**: UltraFresh Fan, Sound, Sabbath, control lock
 - **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle. Ready to Start and Remote Start show whether a cycle can be started from Home Assistant (Remote Start pressed on the dishwasher, door closed).
-- **Cycle options**, as set on the dishwasher: Wash Zone, Wash Temp, Heated Dry sensors and Bottle Jets, Steam, Silverware Jets binary sensors, for the options the model reports. They are read-only.
+- **Cycle options**: Wash Zone, Wash Temp and Heated Dry selects and Bottle Jets, Steam and Silverware Jets switches show the options of the cycle set on the dishwasher, for the options the model reports. Changing one sends that cycle again with its options. Each offers only what the current cycle takes, and is unavailable while the cycle takes no such option (Rinse has no heated dry). GE does not document this command; if the dishwasher refuses a change, Home Assistant shows its answer. Please report it in an issue.
 
 ### Range / Oven (e.g. GE Profile PHS930YPFS)
 The v2 API exposes little for most ranges (see [Current Limitations](#current-limitations)): typically Sabbath, control lock, temperature units, volume and the notification rules. When GE publishes cooking services for a model, the cook mode, cook temperature, cook time and Start Cooking entities appear by themselves.
@@ -248,8 +248,9 @@ Entities are created at startup by inspecting each device's **Services** list fr
 
 ### Real-time Updates
 - WebSocket connection for instant device state changes
-- Automatic reconnection on connection loss (max 3 attempts with exponential backoff)
-- Persistent notification when max retries reached
+- Automatic reconnection on connection loss, retrying with a growing delay (up to 60 seconds) for as long as it takes
+- After reconnecting, every appliance is read again, so changes made while the connection was down (a door closed, a cycle finished) are not missed
+- A persistent notification after 3 failed attempts in a row, dismissed once the connection is back
 - Snapshot-based state management per service ID
 
 ### Notification / Alert Toggles
@@ -278,6 +279,22 @@ automation:
 ```
 
 The `smarthq_alert` event on the Home Assistant event bus is still sent too, including `active: false` when an alert ends (also when it is ended by a door closing).
+
+### Automation Blueprints
+Ready-made automations live in [`blueprints/automation/smarthq`](https://github.com/flkns/geappliances-smarthq-integration/tree/main/blueprints/automation/smarthq). Import one with its button, or paste its link under **Settings** → **Automations & scenes** → **Blueprints** → **Import blueprint**. Then create an automation from it and choose what it does, such as send a notification.
+
+| Blueprint | Runs when | Import |
+|---|---|---|
+| Appliance alert | an appliance sends an alert you choose: `endofcycle` (dishwasher finished), `endofcycle.preheat` (oven preheated), `door.alarm.freezer`, ... | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_alert.yaml) |
+| Door left open | a door stays open longer than you choose (5 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fdoor_left_open.yaml) |
+| Water filter | Water Filter Status changes to Expiring Soon, Expired or Leak | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fwater_filter.yaml) |
+| Appliance offline | an appliance's Connection sensor stays off (15 minutes by default) | [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fflkns%2Fgeappliances-smarthq-integration%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmarthq%2Fappliance_offline.yaml) |
+
+### Energy Dashboard
+The refrigerator's and dishwasher's **Energy Meter** sensors count total energy, so they can be added under **Settings** → **Dashboards** → **Energy** → *Individual devices* to track each appliance's use.
+
+### Connection
+Each appliance has a **Connection** binary sensor (diagnostic) that is off while SmartHQ reports the appliance offline. Its other entities keep their last values then.
 
 ### Entity Platforms
 | Platform | Purpose |
@@ -351,8 +368,8 @@ This error usually comes from the SmartHQ (GE) OAuth server, not from Home Assis
 - **Download diagnostics** lists the services that have no entity under `services_without_entities`
 
 ### WebSocket disconnections
-- Integration automatically reconnects on connection loss (up to 3 attempts)
-- After max retries, a persistent notification alerts you to manually reload the integration
+- The integration keeps reconnecting on its own, waiting up to 60 seconds between attempts, and reads every appliance again once it is back
+- After 3 failed attempts in a row a persistent notification says so; it goes away when the connection recovers
 - Check your internet connection and SmartHQ service status if reconnection fails
 
 ---
@@ -377,6 +394,14 @@ Contributions are welcome! Because entity creation is fully service-driven, addi
 1. Identifying the new service types from the SmartHQ Developer Portal
 2. Adding the service type constants to `service_registry.py`
 3. Adding the entity creation logic to the relevant platform file
+
+A **Download diagnostics** file from someone who owns the appliance shows its services and which of them have no entity yet.
+
+Run the tests with Home Assistant, pytest and pytest-asyncio installed:
+
+```bash
+pytest custom_components/smarthq/tests -p asyncio --asyncio-mode=auto
+```
 
 ---
 

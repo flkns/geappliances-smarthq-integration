@@ -325,29 +325,6 @@ def test_dishwasher_cycle_names_without_a_published_list():
 
 # --- dishwasher options and stale devices -------------------------------------------
 
-def test_dishwasher_cycle_options_are_shown():
-    from .appliance_fixtures import dishwasher_state
-
-    state = dishwasher_state(mode=CYCLE + "normal")
-    state["state"].update(
-        washZone="cloud.smarthq.type.dishwasher.washzone.both",
-        washTemp="cloud.smarthq.type.dishwasher.washtemp.boost",
-        heatedDry="cloud.smarthq.type.dishwasher.heateddry.addedheat",
-        bottleWash=False, steam=False, silverwareWash=True, remoteEnable=True, canStart=True,
-    )
-    hass, entry = make_hass({DISHWASHER_ID: [state]}, names={DISHWASHER_ID: "Dishwasher"})
-    sensors = _by_name(run_platform(sensor_setup, hass, entry), DISHWASHER_ID)
-    assert [sensors[name].native_value for name in ("Wash Zone", "Wash Temp", "Heated Dry")] == [
-        "BOTH", "BOOST", "ADDED HEAT",
-    ]
-    binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
-    assert {name: binary[name].is_on for name in (
-        "Remote Start", "Ready to Start", "Bottle Jets", "Steam", "Silverware Jets",
-    )} == {
-        "Remote Start": True, "Ready to Start": True,
-        "Bottle Jets": False, "Steam": False, "Silverware Jets": True,
-    }
-
 
 def test_only_appliances_smarthq_no_longer_reports_can_be_deleted():
     from custom_components.smarthq import async_remove_config_entry_device
@@ -359,11 +336,112 @@ def test_only_appliances_smarthq_no_longer_reports_can_be_deleted():
     assert asyncio.run(async_remove_config_entry_device(hass, entry, stale)) is True
 
 
-def test_dishwasher_options_it_does_not_report_get_no_entities():
-    from .appliance_fixtures import dishwasher_state
+# --- dishwasher cycle options ---------------------------------------------------------
 
-    hass, entry = make_hass({DISHWASHER_ID: [dishwasher_state()]}, names={DISHWASHER_ID: "Dishwasher"})
+ZONE = "cloud.smarthq.type.dishwasher.washzone."
+TEMP = "cloud.smarthq.type.dishwasher.washtemp."
+DRY = "cloud.smarthq.type.dishwasher.heateddry."
+DEFAULTED = "cloud.smarthq.type.parameter.defaulted"
+NORMAL_CONFIG = {  # a PDT755's Normal cycle, from a diagnostics export
+    "washZoneSupported": DEFAULTED, "washZoneAvailable": [ZONE + z for z in ("both", "lower", "upper")],
+    "washTempSupported": DEFAULTED, "washTempAvailable": [TEMP + t for t in ("none", "boost", "sani", "saniandboost")],
+    "heatedDrySupported": DEFAULTED, "heatedDryAvailable": [DRY + d for d in ("none", "addedheat", "maxdry")],
+    "bottleWashSupported": DEFAULTED, "steamSupported": DEFAULTED, "silverwareWashSupported": DEFAULTED,
+    "delayStartSupported": DEFAULTED, "delayStartMinimum": 0, "delayStartMaximum": 720,
+}
+RINSE_CONFIG = {  # Rinse takes the wash zone, bottle jets and delay start only
+    "washZoneSupported": DEFAULTED, "washZoneAvailable": [ZONE + z for z in ("both", "lower", "upper")],
+    "bottleWashSupported": DEFAULTED, "delayStartSupported": DEFAULTED,
+}
+OPTIONS_STATE = {
+    "washZone": ZONE + "both", "washTemp": TEMP + "boost", "heatedDry": DRY + "addedheat",
+    "bottleWash": False, "steam": False, "silverwareWash": False, "delayStart": 0,
+    "remoteEnable": True, "canStart": True,
+}
+
+
+def _dishwasher_options(cycle: str = "normal", options: bool = True):
+    from .appliance_fixtures import CMD_DISHWASHER_MODE_SET, DISHWASHER_MODE_V1, dishwasher_state
+
+    state = dishwasher_state(mode=CYCLE + cycle)
+    if options:
+        state["state"].update(OPTIONS_STATE)
+    cycles = [
+        service(f"svc-cycle-{name}", DISHWASHER_MODE_V1, CYCLE + name, DISHWASHER,
+                cmds=[CMD_DISHWASHER_MODE_SET], config=config)
+        for name, config in (("normal", NORMAL_CONFIG), ("rinse", RINSE_CONFIG))
+    ]
+    hass, entry = make_hass({DISHWASHER_ID: [state, *cycles]}, names={DISHWASHER_ID: "Dishwasher"})
+    client = hass.data[DOMAIN][ENTRY_ID]["client"]
+    client.async_set_dishwasher_mode = AsyncMock()
+    selects = _by_name(run_platform(select_setup, hass, entry), DISHWASHER_ID)
+    switches = _by_name(run_platform(switch_setup, hass, entry), DISHWASHER_ID)
+    return hass, entry, client, selects, switches
+
+
+def test_dishwasher_cycle_options_are_controls():
+    hass, entry, _, selects, switches = _dishwasher_options()
+    assert (selects["Wash Zone"].options, selects["Wash Zone"].current_option) == (["Both", "Lower", "Upper"], "Both")
+    assert selects["Wash Temp"].options == ["None", "Boost", "Sani", "Sani and Boost"]
+    assert selects["Wash Temp"].current_option == "Boost"
+    assert (selects["Heated Dry"].options, selects["Heated Dry"].current_option) == (
+        ["None", "Added Heat", "Max Dry"], "Added Heat")
+    assert {name: switches[name].is_on for name in ("Bottle Jets", "Steam", "Silverware Jets")} == {
+        "Bottle Jets": False, "Steam": False, "Silverware Jets": False}
+    assert all(e.available for e in (*selects.values(), *switches.values()) if hasattr(e, "_key"))
+    # No read-only copies next to the controls; the start status stays.
     sensors = _by_name(run_platform(sensor_setup, hass, entry), DISHWASHER_ID)
     binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
     assert not {"Wash Zone", "Wash Temp", "Heated Dry"} & set(sensors)
-    assert not {"Remote Start", "Ready to Start", "Bottle Jets", "Steam", "Silverware Jets"} & set(binary)
+    assert not {"Bottle Jets", "Steam", "Silverware Jets"} & set(binary)
+    assert binary["Remote Start"].is_on is True and binary["Ready to Start"].is_on is True
+
+
+def test_changing_an_option_sends_the_cycle_with_its_options():
+    _, _, client, selects, switches = _dishwasher_options()
+    asyncio.run(selects["Heated Dry"].async_select_option("Max Dry"))
+    client.async_set_dishwasher_mode.assert_awaited_once_with(
+        DISHWASHER_ID, "svc-cycle-normal", CYCLE + "normal",
+        options={"washZone": ZONE + "both", "washTemp": TEMP + "boost", "heatedDry": DRY + "maxdry",
+                 "bottleWash": False, "steam": False, "silverwareWash": False, "delayStart": 0},
+    )
+    client.async_set_dishwasher_mode.reset_mock()
+    asyncio.run(switches["Steam"].async_turn_on())
+    assert client.async_set_dishwasher_mode.await_args.kwargs["options"]["steam"] is True
+    assert client.async_set_dishwasher_mode.await_args.kwargs["options"]["heatedDry"] == DRY + "addedheat"
+
+
+def test_options_the_current_cycle_does_not_take():
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    _, _, client, selects, switches = _dishwasher_options(cycle="rinse")
+    assert not selects["Heated Dry"].available and not switches["Steam"].available
+    assert selects["Wash Zone"].available and switches["Bottle Jets"].available
+    with pytest.raises(HomeAssistantError, match="no Steam option"):
+        asyncio.run(switches["Steam"].async_turn_on())
+    asyncio.run(selects["Wash Zone"].async_select_option("Lower"))
+    # Only what Rinse takes is sent.
+    client.async_set_dishwasher_mode.assert_awaited_once_with(
+        DISHWASHER_ID, "svc-cycle-rinse", CYCLE + "rinse",
+        options={"washZone": ZONE + "lower", "bottleWash": False, "delayStart": 0},
+    )
+
+
+def test_a_refused_option_change_is_reported():
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    _, _, client, selects, _ = _dishwasher_options()
+    client.async_set_dishwasher_mode.side_effect = RuntimeError("POST /v2/command -> 400: unknown field heatedDry")
+    with pytest.raises(HomeAssistantError, match="400: unknown field heatedDry"):
+        asyncio.run(selects["Heated Dry"].async_select_option("Max Dry"))
+
+
+def test_dishwasher_options_it_does_not_report_get_no_entities():
+    hass, entry, _, selects, switches = _dishwasher_options(options=False)
+    assert not {"Wash Zone", "Wash Temp", "Heated Dry"} & set(selects)
+    assert not {"Bottle Jets", "Steam", "Silverware Jets"} & set(switches)
+    binary = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)
+    assert not {"Remote Start", "Ready to Start"} & set(binary)
+

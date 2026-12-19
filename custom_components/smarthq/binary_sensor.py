@@ -92,14 +92,11 @@ _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
         _BF("criticalFaultActive",    "dw_critical_fault",    "Critical Fault",     BinarySensorDeviceClass.PROBLEM),
         _BF("nonCriticalFaultActive", "dw_noncritical_fault", "Non-Critical Fault", BinarySensorDeviceClass.PROBLEM),
     ],
-    # The options of the cycle set on the dishwasher, and whether it can be
-    # started remotely (Remote Start pressed on the panel, door closed).
+    # Whether the dishwasher can be started remotely (Remote Start pressed
+    # on the panel, door closed). Its cycle options are selects and switches.
     DISHWASHER_STATE_V1_SERVICE: [
         _BF("remoteEnable",   "dw_remote_enable",   "Remote Start",    None, optional=True),
         _BF("canStart",       "dw_can_start",       "Ready to Start",  None, optional=True),
-        _BF("bottleWash",     "dw_bottle_wash",     "Bottle Jets",     None, optional=True),
-        _BF("steam",          "dw_steam",           "Steam",           None, optional=True),
-        _BF("silverwareWash", "dw_silverware_wash", "Silverware Jets", None, optional=True),
     ],
     COOKING_OVEN_PROBE_TEMP_SERVICE: [
         _BF("probePresentUpperOven", "probe_upper_present", "Upper Probe Present", BinarySensorDeviceClass.CONNECTIVITY),
@@ -274,6 +271,14 @@ async def async_setup_entry(
                 continue
             created.add(uid)
             entities.append(SmartHQAlertBinarySensor(hass, entry, did, token))
+
+    # A connection sensor per appliance: SmartHQ's presence, read again every
+    # 10 minutes and after a websocket reconnect.
+    for did, dev in store.items():
+        uid = f"{DOMAIN}:{did}:connection"
+        if isinstance(dev, dict) and uid not in created:
+            created.add(uid)
+            entities.append(SmartHQConnectionBinarySensor(hass, entry, did, uid))
 
     # 2) Also register any device-specific alerts already in the WS store
     #    (e.g. alerts received before this setup_entry call, or non-common ones)
@@ -855,6 +860,57 @@ class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
             )
         )
         self.async_write_ha_state()
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+
+class SmartHQConnectionBinarySensor(BinarySensorEntity):
+    """Whether the appliance is connected to the SmartHQ cloud.
+
+    Off while it is offline, for example after dropping off Wi-Fi; its other
+    entities keep their last values then.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Connection"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, device_id: str, unique_id: str) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        self._attr_unique_id = unique_id
+
+    def _presence(self) -> Dict[str, Any]:
+        return (_store(self.hass, self._entry).get(self._device_id) or {}).get("presence") or {}
+
+    @property
+    def is_on(self) -> Optional[bool]:
+        presence = self._presence().get("presence")
+        return presence == "ONLINE" if presence else None
+
+    @property
+    def extra_state_attributes(self) -> Optional[Dict[str, Any]]:
+        history = self._presence().get("history") or []
+        latest = history[0] if history and isinstance(history[0], dict) else {}
+        return {"last_change": latest["presenceTime"]} if latest.get("presenceTime") else None
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
 
     @callback
     def _signal_update(self) -> None:
