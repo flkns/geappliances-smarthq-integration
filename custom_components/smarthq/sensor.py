@@ -1625,10 +1625,7 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
         _SF("mode",            "dw_mode",        "L"),
         _SF("cycleIndication", "dw_cycle",       "L"),
         _SF("delayStart",      "dw_delay_start", "L"),
-        # Options of the cycle set on the dishwasher
-        _SF("washZone",        "dw_wash_zone",   "L", optional=True),
-        _SF("washTemp",        "dw_wash_temp",   "L", optional=True),
-        _SF("heatedDry",       "dw_heated_dry",  "L", optional=True),
+        # The cycle's options are selects and switches (dishwasher.py).
     ],
     # ── dishdrawer.state.legacy ────────────────────────────────────────────
     DISHDRAWER_STATE_LEGACY_SERVICE: [

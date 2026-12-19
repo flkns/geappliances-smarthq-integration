@@ -808,12 +808,17 @@ class SmartHQWebsocket:
             raise
 
     async def async_set_dishwasher_mode(
-        self, device_id: str, service_id: str, domain_token: str
+        self, device_id: str, service_id: str, domain_token: str,
+        options: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Send cloud.smarthq.command.dishwasher.mode.v1.set via REST API."""
+        """Send cloud.smarthq.command.dishwasher.mode.v1.set via REST API.
+
+        options: the cycle's options (washZone, heatedDry, steam, ...), sent
+        in the command next to commandType; see dishwasher.py.
+        """
         _LOGGER.info(
-            "[DISHWASHER_MODE] device=%s service=%s -> domain=%s",
-            device_id[:8], service_id[:8], domain_token,
+            "[DISHWASHER_MODE] device=%s service=%s -> domain=%s options=%s",
+            device_id[:8], service_id[:8], domain_token, options,
         )
         service_meta = self._get_service_metadata(device_id, service_id)
         service_type = service_meta.get("serviceType") or "cloud.smarthq.service.dishwasher.mode.v1"
@@ -823,7 +828,8 @@ class SmartHQWebsocket:
         if not service_device_type:
             raise ValueError("serviceDeviceType cannot be empty for dishwasher mode command")
 
-        command = {"commandType": "cloud.smarthq.command.dishwasher.mode.v1.set"}
+        command: Dict[str, Any] = {"commandType": "cloud.smarthq.command.dishwasher.mode.v1.set"}
+        command.update(options or {})
         try:
             await self._api.async_send_command(
                 device_id=device_id,

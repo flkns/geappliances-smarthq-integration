@@ -92,14 +92,11 @@ _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
         _BF("criticalFaultActive",    "dw_critical_fault",    "Critical Fault",     BinarySensorDeviceClass.PROBLEM),
         _BF("nonCriticalFaultActive", "dw_noncritical_fault", "Non-Critical Fault", BinarySensorDeviceClass.PROBLEM),
     ],
-    # The options of the cycle set on the dishwasher, and whether it can be
-    # started remotely (Remote Start pressed on the panel, door closed).
+    # Whether the dishwasher can be started remotely (Remote Start pressed
+    # on the panel, door closed). Its cycle options are selects and switches.
     DISHWASHER_STATE_V1_SERVICE: [
         _BF("remoteEnable",   "dw_remote_enable",   "Remote Start",    None, optional=True),
         _BF("canStart",       "dw_can_start",       "Ready to Start",  None, optional=True),
-        _BF("bottleWash",     "dw_bottle_wash",     "Bottle Jets",     None, optional=True),
-        _BF("steam",          "dw_steam",           "Steam",           None, optional=True),
-        _BF("silverwareWash", "dw_silverware_wash", "Silverware Jets", None, optional=True),
     ],
     COOKING_OVEN_PROBE_TEMP_SERVICE: [
         _BF("probePresentUpperOven", "probe_upper_present", "Upper Probe Present", BinarySensorDeviceClass.CONNECTIVITY),
