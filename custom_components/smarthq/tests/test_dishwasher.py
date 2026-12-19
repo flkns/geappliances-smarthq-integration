@@ -155,10 +155,12 @@ async def test_state_update_clears_a_stale_pause():
 
 # --- when the cycle ends ------------------------------------------------------------
 
-def _cycle_end(seconds_remaining) -> SmartHQCycleEndSensor:
-    timer = service("svc-timer", CYCLETIMER_SERVICE, "cloud.smarthq.domain.cycle", DISHWASHER,
-                    state={"secondsRemaining": seconds_remaining, "secondsElapsed": 600})
-    hass, entry = _dishwasher(timer)
+def _cycle_end(seconds_remaining, *, running=True, domain="cloud.smarthq.domain.cycle",
+               **timer_state) -> SmartHQCycleEndSensor:
+    timer = service("svc-timer", CYCLETIMER_SERVICE, domain, DISHWASHER,
+                    state={"secondsRemaining": seconds_remaining, "secondsElapsed": 600, **timer_state})
+    state = dishwasher_state(run_status=RUNNING, cycle_indication=CYCLE_ACTIVE) if running else dishwasher_state()
+    hass, entry = _dishwasher(timer, state=state)
     (sensor,) = [e for e in run_platform(sensor_setup, hass, entry) if isinstance(e, SmartHQCycleEndSensor)]
     sensor.async_write_ha_state = MagicMock()
     return sensor
@@ -196,3 +198,37 @@ def test_cycle_end_is_unknown_when_idle():
     sensor = _cycle_end(0)
     sensor._signal_update()
     assert sensor.native_value is None
+
+
+def test_cycle_end_is_unknown_while_the_dishwasher_is_idle():
+    """An idle dishwasher reports the length of the cycle it has selected."""
+    sensor = _cycle_end(8640, running=False)
+    sensor._signal_update()
+    assert sensor.native_value is None
+
+
+def test_cycle_end_is_unknown_while_offline():
+    sensor = _cycle_end(1800)
+    store_of(sensor.hass)[DISHWASHER_ID]["presence"] = {"presence": "OFFLINE"}
+    sensor._signal_update()
+    assert sensor.native_value is None
+
+
+def test_cycle_end_is_unknown_while_paused():
+    sensor = _cycle_end(1800, paused=True)
+    sensor._signal_update()
+    assert sensor.native_value is None
+
+
+def test_delay_timer_is_named_for_the_delay_and_counts_while_waiting():
+    sensor = _cycle_end(3600, running=False, domain="cloud.smarthq.domain.delay")
+    assert sensor.entity_description.name == "Delay Ends"
+    sensor._signal_update()
+    expected = dt_util.utcnow() + timedelta(seconds=3600)
+    assert abs((sensor.native_value - expected).total_seconds()) < 5
+    hass, entry = _dishwasher(service("svc-delay", CYCLETIMER_SERVICE, "cloud.smarthq.domain.delay", DISHWASHER,
+                                      state={"secondsRemaining": 0, "paused": False}))
+    names = {e.entity_description.name for e in run_platform(sensor_setup, hass, entry)
+             if getattr(e, "_service_id", None) == "svc-delay"}
+    assert {"Delay Remaining", "Delay Ends"} <= names
+    assert "Cycle End" not in names

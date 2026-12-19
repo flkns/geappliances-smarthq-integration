@@ -7,6 +7,8 @@ supportedCommands determines whether an entity is read-only (sensor) or controll
 """
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -88,6 +90,8 @@ DISHWASHER_FAVORITES_V1_SERVICE = "cloud.smarthq.service.dishwasher.favorites.v1
 
 FILTER_STATUS_DOMAIN = "cloud.smarthq.domain.filter.status"
 DOOR_DOMAIN = "cloud.smarthq.domain.door"
+# Read-only toggle on an ice maker: the ice bucket is full.
+FULL_DOMAIN = "cloud.smarthq.domain.full"
 
 # ---------------------------------------------------------------------------
 # Command type constants
@@ -272,6 +276,42 @@ def dishwasher_is_idle(state: dict) -> bool:
         _tail(state.get("runStatus")) in _IDLE_RUN_STATUS_TAILS
         or str(state.get("cycleIndication") or "").endswith("cycle.inactive")
     )
+
+
+def appliance_is_idle(states: Iterable[Any]) -> bool:
+    """True when one of an appliance's service states says nothing is running.
+
+    Only a service reporting runStatus or cycleIndication counts; an appliance
+    without one is never called idle.
+    """
+    return any(
+        isinstance(state, dict)
+        and ("runStatus" in state or "cycleIndication" in state)
+        and dishwasher_is_idle(state)
+        for state in states
+    )
+
+
+_MODE_SDEV_TAIL = re.compile(r"mode\d+")
+
+
+def is_fixed_mode_setpoint(svc: dict) -> bool:
+    """A writable setpoint for one mode of a compartment, fixed at one value.
+
+    A convertible drawer publishes a temperature service per mode
+    (...convertibledrawer.mode3, labelled "Meat", 29 °F) whose minimum and
+    maximum are equal: it reports the mode's temperature but cannot be changed.
+    """
+    if svc.get("serviceType") != TEMPERATURE_SERVICE:
+        return False
+    if CMD_TEMPERATURE_SET not in (svc.get("supportedCommands") or []):
+        return False
+    sdev = str(svc.get("serviceDeviceType") or "")
+    if not _MODE_SDEV_TAIL.fullmatch(sdev.rsplit(".", 1)[-1].lower()):
+        return False
+    cfg = svc.get("config") or {}
+    low, high = cfg.get("fahrenheitMinimum"), cfg.get("fahrenheitMaximum")
+    return isinstance(low, (int, float)) and low == high
 
 
 def alerts_ended_by(state: dict) -> set[str]:
@@ -563,7 +603,8 @@ SERVICE_MAPPING: dict[str, dict] = {
     # select
     MODE_SERVICE: {
         "type": "standard",
-        "platform": ["select", "switch"],
+        # sensor: a mode service with no set command is a status (water filter).
+        "platform": ["select", "switch", "sensor"],
         "handler": "StandardMode",
     },
     STAINREMOVAL_SERVICE: {

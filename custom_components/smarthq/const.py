@@ -110,6 +110,7 @@ _SDEV_COMPONENT_LABELS: dict[str, str] = {
     "pantry":       "Pantry",
     "waterfilter":  "Water Filter",
     "fridgefocus":  "Fridge Focus",
+    "convertibledrawer": "Convertible Drawer",
     "defrostdelay": "Defrost Delay",
     "dispenserlight": "Dispenser Light",
 }
@@ -164,6 +165,7 @@ def sdev_prefix(sdev: str) -> str:
       "cloud.smarthq.device.refrigerator.freshfood"              → "Fresh Food"
       "cloud.smarthq.device.refrigerator.freezer"                → "Freezer"
       "cloud.smarthq.device.refrigerator.convertibledrawer.mode2"→ "Convertible Drawer Mode 2"
+      "cloud.smarthq.device.refrigerator.convertibledrawer"      → "Convertible Drawer"
       "cloud.smarthq.device.refrigerator"                        → ""
       "cloud.smarthq.device.washer"                              → ""
       "cloud.smarthq.device.icemaker.1"                          → "Ice Maker"

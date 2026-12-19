@@ -14,7 +14,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 
-from .const import DOMAIN
+from .const import DOMAIN, sdev_prefix
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .sensor import _camel_to_words
 from .service_registry import (
@@ -26,6 +26,7 @@ from .service_registry import (
     CMD_TOGGLE_SET,
     FILTER_STATUS_DOMAIN,
     DOOR_DOMAIN,
+    FULL_DOMAIN,
     STOPWATCH_SERVICE,
     ENHANCEDFEATURE_SERVICE,
     DISHWASHER_STATE_SERVICE,
@@ -322,6 +323,23 @@ async def async_setup_entry(
                                 SmartHQDoorBinarySensor(hass, entry, device_id, service_id, "Door", uid)
                             )
                         continue
+                    # Read-only toggle on an ice maker's "full" domain: the
+                    # ice bucket is full (a refrigerator's icemaker.1).
+                    if CMD_TOGGLE_SET not in cmds and dom == FULL_DOMAIN:
+                        uid = make_unique_id(device_id, service_id, "full")
+                        if uid not in created:
+                            created.add(uid)
+                            prefix = sdev_prefix(svc.get("serviceDeviceType") or "")
+                            if prefix == "Ice Maker":
+                                label = "Ice Bucket Full"
+                            else:
+                                label = f"{prefix} Full".strip()
+                            coord_entities.append(
+                                SmartHQToggleStateBinarySensor(
+                                    hass, entry, device_id, service_id, label, uid
+                                )
+                            )
+                        continue
                     if CMD_TOGGLE_SET in cmds or dom != FILTER_STATUS_DOMAIN:
                         continue
                     uid = make_unique_id(device_id, service_id, "filter_status")
@@ -474,6 +492,7 @@ _ALERT_NAMES: dict[str, str] = {
     "icemaker.full.freshfood": "Fresh Food Ice Maker Full",
     "pausedcycle": "Paused Cycle",
     "endofcycle": "Cycle Complete",
+    "endofcycle.preheat": "Preheat Complete",
     "ota.update": "Firmware Update",
     "ota.update.critical": "Critical Firmware Update",
 }
@@ -825,6 +844,15 @@ class SmartHQToggleProblemBinarySensor(BinarySensorEntity):
     @callback
     def _signal_update(self) -> None:
         self.async_write_ha_state()
+
+
+class SmartHQToggleStateBinarySensor(SmartHQToggleProblemBinarySensor):
+    """A read-only toggle that reports a state rather than a fault, such as an
+    ice bucket that is full."""
+
+    _attr_device_class = None
+    _attr_entity_category = None
+    _attr_icon = "mdi:snowflake"
 
 
 class SmartHQFilterBinarySensor(BinarySensorEntity):

@@ -96,6 +96,11 @@ from .service_registry import (
     CMD_STRING_SET,
     CMD_TEMPERATURE_SET,
     CMD_INTEGER_SET,
+    CMD_MODE_SET,
+    MODE_SERVICE,
+    READONLY_MODE_DOMAINS,
+    appliance_is_idle,
+    is_fixed_mode_setpoint,
     ENVIRONMENTAL_DOMAIN_DEVICE_CLASS,
     METER_DOMAIN_UNIT_CLASS,
     get_device_services,
@@ -380,8 +385,9 @@ def _label_for_key(
     Dispatch order:
       1. Time keys  → _label_for_time_key (domain-aware)
       2. Temperature keys → domain-aware prefix + "Temperature"
-      3. "mode" on a known domain → that domain's words + "Mode"
-      4. Everything else → _camel_to_words(key)
+      3. "value" of a dishwasher's pod inventory → "Pods Remaining"
+      4. "mode" on a known domain → that domain's words + "Mode"
+      5. Everything else → _camel_to_words(key)
     """
     # 1. Time keys
     if key in _KEY_TIME_SUFFIX:
@@ -408,11 +414,15 @@ def _label_for_key(
         prefix = dom_tail if dom_tail else "Ambient"
         return f"{prefix} Temperature"
 
-    # 3. A bare "mode" says which mode where the domain is a known one
+    # 3. A dishwasher's detergent pod count ("inventory" on device.dishwasher.pod)
+    if key == "value" and dom and dom.split(".")[-1].lower() == "inventory":
+        return "Pods Remaining" if "pod" in service_device_type.lower() else "Inventory"
+
+    # 4. A bare "mode" says which mode where the domain is a known one
     if key == "mode" and dom and dom.split(".")[-1].lower() in DOMAIN_WORDS:
         return f"{domain_words(dom.split('.')[-1])} Mode"
 
-    # 4. Generic camelCase conversion
+    # 5. Generic camelCase conversion
     return _camel_to_words(key)
 
 
@@ -811,26 +821,43 @@ class SmartHQCycleEndSensor(SmartHQServiceSensor):
     A timestamp reads "in 25 minutes" on a dashboard and can trigger an
     automation. The estimate moves only when the remaining time drifts by a
     minute or more, so a countdown does not write a new state on every update.
-    Unknown while no cycle is counting down.
+
+    Unknown while nothing counts down: the appliance is offline, the timer is
+    paused, or, for a cycle timer, the appliance reports it is idle. An idle
+    dishwasher still reports the length of the cycle it has selected. A
+    delay-start timer counts down while the appliance waits to start, so only
+    its own countdown matters.
     """
 
     _attr_icon = "mdi:timer-check-outline"
 
-    def __init__(self, hass, entry, device_id, service_id, dev_name, label, state_key, unique_id, translation_key=None):
+    def __init__(self, hass, entry, device_id, service_id, dev_name, label, state_key, unique_id,
+                 translation_key=None, delay: bool = False):
         super().__init__(
             hass, entry, device_id, service_id, dev_name, label, state_key,
             SensorDeviceClass.TIMESTAMP, None, unique_id,
             translation_key=translation_key,
         )
+        self._delay = delay
         self._end: Optional[datetime] = None
 
     def _estimate(self) -> Optional[datetime]:
+        presence = (_dev_payload(self.hass, self._entry, self._device_id).get("presence") or {}).get("presence")
+        if presence and presence != "ONLINE":
+            return None
+        state = self._get_state()
+        if state.get("paused") is True:
+            return None
         try:
-            remaining = float(self._get_state().get(self._state_key))
+            remaining = float(state.get(self._state_key))
         except (TypeError, ValueError):
             return None
         if remaining <= 0:
             return None
+        if not self._delay:
+            services = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+            if appliance_is_idle(services.values()):
+                return None
         end = (dt_util.utcnow() + timedelta(seconds=remaining)).replace(microsecond=0)
         if self._end is not None and abs((end - self._end).total_seconds()) < 60:
             return self._end
@@ -843,6 +870,110 @@ class SmartHQCycleEndSensor(SmartHQServiceSensor):
     @callback
     def _signal_update(self) -> None:
         self._end = self._estimate()
+        self.async_write_ha_state()
+
+
+_MODE_WORDS = {"expiringsoon": "Expiring Soon"}
+
+
+def _mode_name(token: Any) -> Optional[str]:
+    """Readable name of a mode token ("cloud.smarthq.type.mode.expiringsoon" → "Expiring Soon")."""
+    if not isinstance(token, str) or not token:
+        return None
+    tail = token.rsplit(".", 1)[-1].lower()
+    return _MODE_WORDS.get(tail, tail.replace("_", " ").title())
+
+
+class SmartHQModeStateSensor(SmartHQServiceSensor):
+    """A mode the appliance reports but takes no command for, such as a water
+    filter's status: Good, Expiring Soon, Expired, Bypass, Leak or Error."""
+
+    def __init__(self, hass, entry, device_id, service_id, dev_name, label, unique_id, translation_key=None):
+        super().__init__(
+            hass, entry, device_id, service_id, dev_name, label, "mode",
+            SensorDeviceClass.ENUM, None, unique_id,
+            translation_key=translation_key,
+        )
+
+    @property
+    def native_value(self) -> Optional[str]:
+        return _mode_name(self._get_state().get("mode"))
+
+    @property
+    def options(self) -> list[str]:
+        modes = (self._get_state().get("config") or {}).get("supportedModes") or []
+        names = [name for name in (_mode_name(mode) for mode in modes) if name]
+        current = self.native_value
+        if current and current not in names:
+            names.append(current)
+        return names
+
+
+class SmartHQActiveSetpointSensor(SensorEntity):
+    """Setpoint of the mode a compartment is in.
+
+    A convertible drawer publishes one temperature service per mode, each fixed
+    at one value (Meat 29 °F, Beverages 33 °F, ...), and only the active mode's
+    service reports a temperature. This sensor reads whichever does and names
+    the mode in its "mode" attribute.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:thermometer"
+
+    def __init__(self, hass, entry, device_id, services: list, label: str, unique_id: str) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        # Diagnostics credits each mode's service to this sensor.
+        self._all_svcs = services
+        self._attr_name = label
+        self._attr_unique_id = unique_id
+
+    def _active(self) -> Optional[tuple]:
+        live = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+        for svc in self._all_svcs:
+            state = live.get(str(svc.get("serviceId") or svc.get("id") or "")) or {}
+            value = state.get("fahrenheit")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return svc, value
+        return None
+
+    @property
+    def native_value(self):
+        active = self._active()
+        return active[1] if active else None
+
+    @property
+    def available(self) -> bool:
+        presence = (_dev_payload(self.hass, self._entry, self._device_id).get("presence") or {}).get("presence")
+        return presence in (None, "ONLINE") and self._active() is not None
+
+    @property
+    def extra_state_attributes(self) -> Optional[Dict[str, Any]]:
+        active = self._active()
+        mode = (active[0].get("config") or {}).get("label") if active else None
+        return {"mode": mode} if mode else None
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
+
+    @callback
+    def _signal_update(self) -> None:
         self.async_write_ha_state()
 
 
@@ -1155,10 +1286,15 @@ def _iter_dynamic_sensors(
     entry: ConfigEntry,
     device_id: str,
     exclude_pairs: Optional[set] = None,
+    skip_pairs: Optional[set] = None,
 ) -> Iterable[SmartHQSnapshotSensor]:
     """exclude_pairs: (service_id, state_key) already created by Source 1 (see
     async_setup_entry) -- several _DYN_KEYS entries below have no serviceType
     restriction and would otherwise duplicate those sensors (see #48).
+
+    skip_pairs: (service_id, state_key) another entity already shows, such as
+    the mode of a mode service a select controls. They are never picked as a
+    key's representative, so another service's value can be.
     """
     show_alt_temps = entry.options.get(OPTION_SHOW_ALT_TEMPS, False)
     snap = _snapshot_for(hass, entry, device_id)
@@ -1166,6 +1302,7 @@ def _iter_dynamic_sensors(
     if not services:
         return []
     exclude_pairs = exclude_pairs or set()
+    skip_pairs = skip_pairs or set()
 
     # Build sid -> (serviceType, domainType) directly from services_map so that
     # services sharing the same (stype, domain) but different serviceDeviceType
@@ -1234,6 +1371,8 @@ def _iter_dynamic_sensors(
             if key == "disabled" or "Default" in key:
                 continue
             if key not in _ACTIVE_KEYS:
+                continue
+            if (sid, key) in skip_pairs:
                 continue
             if not _allow_key_for_system_unit(hass, entry, key, device_id):
                 continue
@@ -1704,6 +1843,13 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
 }
 
 
+_DELAY_TIMER_LABELS = {
+    "Time Remaining": "Delay Remaining",
+    "Time Elapsed": "Delay Elapsed",
+    "Cycle End": "Delay Ends",
+}
+
+
 def _build_standard_sensors(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -1714,14 +1860,20 @@ def _build_standard_sensors(
     existing_uids: set[str],
     used_pairs: Optional[set] = None,
     sdev: str = "",
+    dom: str = "",
 ) -> list[SensorEntity]:
     """Create sensor entities for a standard (data-driven) serviceType."""
     result: list[SensorEntity] = []
+    # A dishwasher has a delay-start timer next to its cycle timer.
+    delay_timer = stype == CYCLETIMER_SERVICE and "delay" in dom.lower()
     for f in _STANDARD_SENSOR_SPECS.get(stype, []):
         uid = make_unique_id(device_id, service_id, f.uid)
         if uid in existing_uids:
             continue
-        label = entity_label(dev_name, sdev, f.label if f.label else _camel_to_words(f.key))
+        base = f.label if f.label else _camel_to_words(f.key)
+        if delay_timer:
+            base = _DELAY_TIMER_LABELS.get(base, base)
+        label = entity_label(dev_name, sdev, base)
         if f.cls == "L":
             entity: SensorEntity = SmartHQLaundryStateSensor(
                 hass, entry, device_id, service_id, dev_name, label, f.key, uid,
@@ -1736,6 +1888,7 @@ def _build_standard_sensors(
             entity = SmartHQCycleEndSensor(
                 hass, entry, device_id, service_id, dev_name, label, f.key, uid,
                 translation_key=_make_translation_key(label),
+                delay=delay_timer,
             )
         else:  # "S"
             kwargs: dict = {}
@@ -1769,6 +1922,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     # (no serviceType restriction) _DYN_KEYS entries in Source 2 below don't
     # recreate them under a different unique_id format (see #48).
     used_pairs: set = set()
+    # (service_id, "mode") of mode services another entity shows: a select, a
+    # switch, or the status sensor below. Never the generic "mode" sensor's pick.
+    controlled_modes: set = set()
 
     # ── Source 1: coordinator service-based sensors ───────────────────────────
     bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
@@ -1788,6 +1944,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                         or item.get("nickname") or item.get("name")
                         or DEFAULT_NAME)
 
+            # One sensor for a compartment whose modes each have a fixed
+            # setpoint (convertible drawer: Meat 29 °F, Beverages 33 °F, ...).
+            mode_setpoints: Dict[str, list] = {}
+            for svc in services_list:
+                if isinstance(svc, dict) and is_fixed_mode_setpoint(svc):
+                    parent = str(svc.get("serviceDeviceType") or "").rsplit(".", 1)[0]
+                    mode_setpoints.setdefault(parent, []).append(svc)
+            for parent, group in mode_setpoints.items():
+                uid = make_unique_id(device_id, parent, "active_setpoint")
+                if uid not in existing_uids:
+                    entities.append(SmartHQActiveSetpointSensor(
+                        hass, entry, device_id, group,
+                        entity_label(dev_name, parent, "Setpoint"), uid,
+                    ))
+                    existing_uids.add(uid)
+
             for svc in services_list:
                 if not isinstance(svc, dict):
                     continue
@@ -1799,6 +1971,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 cfg = svc.get("config") or {}
                 sdev = svc.get("serviceDeviceType") or ""
 
+                # A select or switch shows this mode; a "Mode" sensor would
+                # repeat it under a vaguer name (the oven's alert tone).
+                if stype == MODE_SERVICE and CMD_MODE_SET in cmds and dom not in READONLY_MODE_DOMAINS:
+                    controlled_modes.add((service_id, "mode"))
+
                 # ── Allowlist check ──
                 if get_service_mapping(stype) is None:
                     _LOGGER.debug("[SENSOR] Skipping unmapped serviceType=%s", stype)
@@ -1808,6 +1985,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
                 # ── temperature sensor (read-only) ──────────────────────────
                 if stype == TEMPERATURE_SERVICE and CMD_TEMPERATURE_SET not in cmds:
+                    if "temperaturelimits" in dom.lower():
+                        # Config only: the range a cooking mode accepts. These
+                        # services never report a temperature.
+                        continue
                     # For measurement domain with two serviceDeviceType instances
                     # (Smoker: device.smoker=Cavity, device.probe=Ambient)
                     if "measurement" in dom.lower() and "smoker" in sdev.lower():
@@ -1844,7 +2025,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 # ── integer sensor (read-only) ──────────────────────────────
                 elif stype == INTEGER_SERVICE and CMD_INTEGER_SET not in cmds:
                     int_units = cfg.get("integerUnits") or ""
-                    label_base = cfg.get("label") or _camel_to_words(dom.split(".")[-1])
+                    # Wi-Fi signal: "Rssi" is jargon, and it is diagnostic.
+                    is_rssi = dom.split(".")[-1].lower() == "rssi" and not cfg.get("label")
+                    label_base = (
+                        "Signal Strength" if is_rssi
+                        else cfg.get("label") or _camel_to_words(dom.split(".")[-1])
+                    )
                     label_base = entity_label(dev_name, sdev, label_base)
                     if _is_fluid_ounces(int_units) and "meter" in sdev.lower():
                         # A refrigerator's water meter counts fluid ounces (#75).
@@ -1867,7 +2053,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                     unitless = ha_unit is None and dev_class is None
                     state_class = (
                         SensorStateClass.MEASUREMENT
-                        if unitless or dev_class == SensorDeviceClass.TEMPERATURE
+                        if unitless or dev_class in (
+                            SensorDeviceClass.TEMPERATURE, SensorDeviceClass.SIGNAL_STRENGTH,
+                        )
                         else None
                     )
                     uid = make_unique_id(device_id, service_id, "integer")
@@ -1876,6 +2064,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                             hass, entry, device_id, service_id, dev_name,
                             label_base, "value",
                             dev_class, ha_unit, uid,
+                            entity_category=EntityCategory.DIAGNOSTIC if is_rssi else None,
                             translation_key=_make_translation_key(label_base),
                             state_class=state_class,
                         ))
@@ -1939,12 +2128,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                         ))
                         existing_uids.add(uid)
 
+                # ── mode with no set command: a status (water filter) ──────
+                elif stype == MODE_SERVICE and CMD_MODE_SET not in cmds:
+                    tail = dom.split(".")[-1].lower() if dom else ""
+                    base = "Status" if tail in ("", "state") else domain_words(tail)
+                    label_base = entity_label(dev_name, sdev, base)
+                    # The unique ID the generic "mode" snapshot sensor used.
+                    uid = f"{DOMAIN}:{device_id}:sensor:{service_id}:mode"
+                    if uid not in existing_uids:
+                        entities.append(SmartHQModeStateSensor(
+                            hass, entry, device_id, service_id, dev_name, label_base, uid,
+                            translation_key=_make_translation_key(label_base),
+                        ))
+                        existing_uids.add(uid)
+                        used_pairs.add((service_id, "mode"))
+                    controlled_modes.add((service_id, "mode"))
+
                 # ── standard (data-driven) sensors ─────────────────────────
                 elif stype in _STANDARD_SENSOR_SPECS:
                     entities.extend(_build_standard_sensors(
                         hass, entry, device_id, service_id, dev_name, stype, existing_uids,
                         used_pairs,
                         sdev=sdev,
+                        dom=dom,
                     ))
 
 
@@ -1954,7 +2160,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     # state keys not represented by the generic service schema.
     snapshot_entities: List[SensorEntity] = []
     for did in list(_store(hass, entry).keys()):
-        snapshot_entities.extend(list(_iter_dynamic_sensors(hass, entry, did, used_pairs)))
+        snapshot_entities.extend(list(_iter_dynamic_sensors(
+            hass, entry, did, used_pairs, skip_pairs=controlled_modes,
+        )))
 
     all_entities = entities + snapshot_entities
     if all_entities:

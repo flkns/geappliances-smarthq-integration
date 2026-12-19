@@ -205,22 +205,31 @@ Total: **~15 entities**
 Built from what a PVD28 reports in upstream [#75](https://github.com/geappliances/geappliances-smarthq-integration/pull/75), [#76](https://github.com/geappliances/geappliances-smarthq-integration/issues/76) and [#77](https://github.com/geappliances/geappliances-smarthq-integration/pull/77):
 - **Binary Sensors**: one door sensor per door (Fresh Food Left Door, Fresh Food Right Door, Door-in-Door, Convertible Drawer, Freezer Door) and one Door sensor that is on while any door is open
 - **Alerts**: Freezer Door Open, Freezer Door Alarm, Fresh Food Left/Right Door Alarm, Door-in-Door Alarm, Convertible Drawer Door Alarm, Fresh Food Ice Maker Full. GE never sends a "cleared" message for the door alarms, so each one now turns off when its door is reported closed.
-- **Sensors**: water meter in gallons (device class water, so it can be added to the Energy dashboard's water section)
-- **Switches / Selects**: whatever the model publishes: turbo cool / turbo freeze, ice maker power, Sabbath, control lock, lights, temperature setpoints, temperature units
+- **Binary Sensors**: Ice Bucket Full
+- **Sensors**: water meter in gallons (device class water, so it can be added to the Energy dashboard's water section); Water Filter Status (Good, Expiring Soon, Expired, Bypass, Leak or Error) next to Water Filter Remaining; Convertible Drawer Setpoint (the active mode's temperature, with the mode in its `mode` attribute); Signal Strength
+- **Selects**: Convertible Drawer Mode (Meat, Beverages, Snacks, Wine: the names the refrigerator gives its modes), Fresh Food and Freezer setpoints, temperature units. Each drawer mode's temperature is fixed, so the modes get no setpoint selects of their own.
+- **Switches**: whatever the model publishes: turbo cool / turbo freeze, ice maker power, Sabbath, control lock, lights
 
 > **Water meter upgrade note:** the water meter used to have no unit. Home Assistant may raise a repair about the unit changing on its statistics; choose to delete the old statistics, which were unitless counts of fluid ounces.
 
 ### Dishwasher (e.g. GE Profile PDT755)
 Each entity appears when the model publishes the service behind it.
-- **Selects**: Cycle (the cycles the dishwasher accepts remotely; shows the cycle set on the machine)
+- **Selects**: Cycle (the cycles the dishwasher accepts remotely, under the names the dishwasher publishes: AutoSense, 1 Hour Wash, Cascade Platinum Plus, ...; shows the cycle set on the machine), Custom Cycle
 - **Buttons**: Start Cycle, Stop Cycle, Pause Cycle (when the dishwasher accepts remote start)
-- **Sensors**: Run status, Cycle indication, Delay start, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), rinse aid status
+- **Sensors**: Run status, Cycle indication, Time remaining, Time elapsed, **Cycle End** (a timestamp: "in 25 minutes"), Delay Remaining and Delay Ends for a delayed start, Pods Remaining, rinse aid status, Signal Strength. Cycle End is unknown while the dishwasher is idle, paused or offline: an idle dishwasher still reports the length of the cycle it has selected as its time remaining.
+- **Switches**: UltraFresh Fan, Sound, Sabbath, control lock
 - **Binary Sensors**: Cycle Complete and Alert: Paused Cycle exist before the first cycle. Paused Cycle turns off once the dishwasher reports it is idle.
 
 ### Range / Oven (e.g. GE Profile PHS930YPFS)
 The v2 API exposes little for most ranges (see [Current Limitations](#current-limitations)): typically Sabbath, control lock, temperature units, volume and the notification rules. When GE publishes cooking services for a model, the cook mode, cook temperature, cook time and Start Cooking entities appear by themselves.
 - **Notification rules** are named for what they are: "Is On Notification", "Preheat Complete Notification", "Cooktop On Notification". They choose which SmartHQ notifications are sent; they do not turn anything on.
-- **Alerts**: the cooktop-on alert is never cleared by GE; it now turns off when the range reports its cooktop off (only on models that report a cooktop status). Use the [Alert event](#alert-events) to react to every preheat, timer or cooktop alert.
+- **Alerts**: the cooktop-on alert is never cleared by GE; it now turns off when the range reports its cooktop off (only on models that report a cooktop status). A finished preheat arrives as the alert `endofcycle.preheat` (sensor "Alert: Preheat Complete"); use the [Alert event](#alert-events) with that event type to react to every preheat, timer or cooktop alert.
+- The temperature limits a range publishes (oven 170–550 °F, air fry 300–500 °F) are configuration, not readings, so they get no sensors.
+
+### When an appliance goes offline
+An appliance that drops off Wi-Fi shows as unavailable and refuses commands. The integration checks each appliance's connection every 10 minutes; when one comes back online it reads that appliance's state again, so its entities return without a restart. Reloading the integration picks the change up at once.
+
+> **Upgrading:** a few entities are no longer created and show as "no longer provided" until you delete them: the range's two always-unavailable temperature-limit sensors, "Mode" sensors that repeated a select (such as the range's alert tone), and the convertible drawer's per-mode setpoint selects. The drawer mode's options changed from "Mode3".."Mode6" to Meat, Beverages, Snacks and Wine, and dishwasher cycles from "1", "Platinumplus" and "Cleaning" to "1 Hour Wash", "Cascade Platinum Plus" and "Dishwasher Cleaning": update automations that select them.
 
 ### Over-the-range Microwave (e.g. GE Profile PVM9005)
 Most retailer listings for the PVM9005 say it is not Wi-Fi connected. If it does appear, it gets the common entities (alerts, Alert event) plus whatever services it publishes; a vent fan or cooktop light published as a mode service appears as a select. Run `smarthq.diagnose` to see what it publishes.
