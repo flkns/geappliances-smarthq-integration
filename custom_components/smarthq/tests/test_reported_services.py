@@ -600,3 +600,25 @@ def test_firmware_updates_are_shown_read_only():
     fridge = updates[(FRIDGE_ID, "Firmware")]
     assert fridge.installed_version == fridge.latest_version == "45.0.13.177"
     assert fridge.release_summary is None
+
+
+def test_disabled_flags_are_diagnostic_not_problems():
+    """A service's "disabled" flag means it takes no remote command now: no fault."""
+    from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+
+    from custom_components.smarthq.binary_sensor import _STANDARD_BINARY_SPECS
+    from custom_components.smarthq.service_registry import DISH_CONFIG_V1_SERVICE
+
+    flags = [f for specs in _STANDARD_BINARY_SPECS.values() for f in specs if f.key == "disabled"]
+    assert len(flags) == 7
+    assert all(f.dev_cls is None and f.cat == EntityCategory.DIAGNOSTIC for f in flags)
+    faults = [f for specs in _STANDARD_BINARY_SPECS.values() for f in specs if "FaultActive" in f.key]
+    assert faults and all(f.dev_cls == BinarySensorDeviceClass.PROBLEM for f in faults)
+
+    config = service("svc-dish-config", DISH_CONFIG_V1_SERVICE, "cloud.smarthq.domain.cycle.options",
+                     DISHWASHER, state={"disabled": True}, config={"cycleOptions": []})
+    hass, entry = make_hass({DISHWASHER_ID: [config]}, names={DISHWASHER_ID: "Dishwasher"})
+    sensor = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)["Dish Config Disabled"]
+    assert sensor.is_on is True
+    assert sensor.device_class is None
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
