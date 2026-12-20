@@ -830,18 +830,17 @@ class SmartHQWebsocket:
 
         command: Dict[str, Any] = {"commandType": "cloud.smarthq.command.dishwasher.mode.v1.set"}
         command.update(options or {})
-        try:
-            await self._api.async_send_command(
-                device_id=device_id,
-                service_type=service_type,
-                domain_type=domain_type,
-                service_device_type=service_device_type,
-                command=command,
-            )
-            _LOGGER.info("[DISHWASHER_MODE] ✓ Command sent successfully")
-        except Exception as e:
-            _LOGGER.error("[DISHWASHER_MODE] ✗ Failed: %s", e, exc_info=True)
-            raise
+        # A refusal is logged by the API and raised to the caller, which
+        # reports it; an option change is sent again without a key the cloud
+        # refuses (dishwasher.py).
+        await self._api.async_send_command(
+            device_id=device_id,
+            service_type=service_type,
+            domain_type=domain_type,
+            service_device_type=service_device_type,
+            command=command,
+        )
+        _LOGGER.info("[DISHWASHER_MODE] ✓ Command sent successfully")
 
     async def async_dishwasher_state_command(
         self, device_id: str, service_id: str, command_type: str
