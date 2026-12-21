@@ -20,6 +20,7 @@ from custom_components.smarthq.service_registry import (
     CMD_MODE_SET,
     CMD_TEMPERATURE_SET,
     CMD_TOGGLE_SET,
+    CYCLETIMER_SERVICE,
     INTEGER_SERVICE,
     MODE_SERVICE,
     TEMPERATURE_SERVICE,
@@ -400,10 +401,11 @@ def test_dishwasher_cycle_options_are_controls():
 def test_changing_an_option_sends_the_cycle_with_its_options():
     _, _, client, selects, switches = _dishwasher_options()
     asyncio.run(selects["Heated Dry"].async_select_option("Max Dry"))
+    # No delayStart: the cloud answers it with 400 "extraneous key [delayStart] is not permitted".
     client.async_set_dishwasher_mode.assert_awaited_once_with(
         DISHWASHER_ID, "svc-cycle-normal", CYCLE + "normal",
         options={"washZone": ZONE + "both", "washTemp": TEMP + "boost", "heatedDry": DRY + "maxdry",
-                 "bottleWash": False, "steam": False, "silverwareWash": False, "delayStart": 0},
+                 "bottleWash": False, "steam": False, "silverwareWash": False},
     )
     client.async_set_dishwasher_mode.reset_mock()
     asyncio.run(switches["Steam"].async_turn_on())
@@ -424,7 +426,7 @@ def test_options_the_current_cycle_does_not_take():
     # Only what Rinse takes is sent.
     client.async_set_dishwasher_mode.assert_awaited_once_with(
         DISHWASHER_ID, "svc-cycle-rinse", CYCLE + "rinse",
-        options={"washZone": ZONE + "lower", "bottleWash": False, "delayStart": 0},
+        options={"washZone": ZONE + "lower", "bottleWash": False},
     )
 
 
@@ -436,6 +438,47 @@ def test_a_refused_option_change_is_reported():
     client.async_set_dishwasher_mode.side_effect = RuntimeError("POST /v2/command -> 400: unknown field heatedDry")
     with pytest.raises(HomeAssistantError, match="400: unknown field heatedDry"):
         asyncio.run(selects["Heated Dry"].async_select_option("Max Dry"))
+
+
+REFUSAL = ('POST https://client.mysmarthq.com/v2/command -> 400: {{"reason":"#/command: extraneous key [{}] '
+           'is not permitted\\n","code":400,"resource":"/v2/command","kind":"error",'
+           '"message":"JSONSchema Failed Validation"}}')
+
+
+def test_a_key_the_cloud_refuses_is_left_out():
+    _, _, client, _, switches = _dishwasher_options()
+    client.async_set_dishwasher_mode.side_effect = [RuntimeError(REFUSAL.format("steam")), None]
+    asyncio.run(switches["Silverware Jets"].async_turn_on())
+    first, second = (call.kwargs["options"] for call in client.async_set_dishwasher_mode.await_args_list)
+    assert first["steam"] is False and second.keys() == first.keys() - {"steam"}
+    assert second["silverwareWash"] is True
+
+
+def test_the_cloud_refusing_the_option_itself_is_reported():
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    _, _, client, _, switches = _dishwasher_options()
+    client.async_set_dishwasher_mode.side_effect = RuntimeError(REFUSAL.format("silverwareWash"))
+    with pytest.raises(HomeAssistantError, match=r"Silverware Jets change: .*extraneous key \[silverwareWash\]"):
+        asyncio.run(switches["Silverware Jets"].async_turn_on())
+    assert client.async_set_dishwasher_mode.await_count == 1
+
+
+def test_no_option_change_while_a_delayed_start_counts_down():
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    hass, _, client, selects, switches = _dishwasher_options()
+    services = store_of(hass)[DISHWASHER_ID]["snapshot"]["services"]
+    services["svc-delay"] = {"serviceType": CYCLETIMER_SERVICE, "domainType": "cloud.smarthq.domain.delay",
+                             "secondsRemaining": 0, "paused": False}
+    asyncio.run(switches["Silverware Jets"].async_turn_on())  # no delay set
+    assert client.async_set_dishwasher_mode.await_count == 1
+    services["svc-delay"]["secondsRemaining"] = 3600
+    with pytest.raises(HomeAssistantError, match="waiting for a delayed start"):
+        asyncio.run(selects["Heated Dry"].async_select_option("Max Dry"))
+    assert client.async_set_dishwasher_mode.await_count == 1
 
 
 def test_dishwasher_options_it_does_not_report_get_no_entities():
@@ -486,8 +529,6 @@ def _setup_capturing_listeners(setup, module, hass, entry):
 
 
 def test_a_value_reported_later_gets_its_sensor_then():
-    from custom_components.smarthq.service_registry import CYCLETIMER_SERVICE
-
     timer = service("svc-timer", CYCLETIMER_SERVICE, "cloud.smarthq.domain.cycle", DISHWASHER,
                     state={"paused": False, "secondsRemaining": 0})
     hass, entry = make_hass({DISHWASHER_ID: [timer]}, names={DISHWASHER_ID: "Dishwasher"})
@@ -600,3 +641,25 @@ def test_firmware_updates_are_shown_read_only():
     fridge = updates[(FRIDGE_ID, "Firmware")]
     assert fridge.installed_version == fridge.latest_version == "45.0.13.177"
     assert fridge.release_summary is None
+
+
+def test_disabled_flags_are_diagnostic_not_problems():
+    """A service's "disabled" flag means it takes no remote command now: no fault."""
+    from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+
+    from custom_components.smarthq.binary_sensor import _STANDARD_BINARY_SPECS
+    from custom_components.smarthq.service_registry import DISH_CONFIG_V1_SERVICE
+
+    flags = [f for specs in _STANDARD_BINARY_SPECS.values() for f in specs if f.key == "disabled"]
+    assert len(flags) == 7
+    assert all(f.dev_cls is None and f.cat == EntityCategory.DIAGNOSTIC for f in flags)
+    faults = [f for specs in _STANDARD_BINARY_SPECS.values() for f in specs if "FaultActive" in f.key]
+    assert faults and all(f.dev_cls == BinarySensorDeviceClass.PROBLEM for f in faults)
+
+    config = service("svc-dish-config", DISH_CONFIG_V1_SERVICE, "cloud.smarthq.domain.cycle.options",
+                     DISHWASHER, state={"disabled": True}, config={"cycleOptions": []})
+    hass, entry = make_hass({DISHWASHER_ID: [config]}, names={DISHWASHER_ID: "Dishwasher"})
+    sensor = _by_name(run_platform(binary_sensor_setup, hass, entry), DISHWASHER_ID)["Dish Config Disabled"]
+    assert sensor.is_on is True
+    assert sensor.device_class is None
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC

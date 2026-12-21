@@ -80,8 +80,11 @@ class _BF:
     dev_cls: Optional[BinarySensorDeviceClass]
     cls: str = "F"   # "F", "R", "CB"
     optional: bool = False  # only when the service reports the key
+    cat: Optional[EntityCategory] = None  # entity_category
 
 
+# A service's "disabled" flag means it takes no remote command right now, which
+# is not a fault: those sensors are diagnostic, without the problem class.
 _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
     DRYER_RACK_SERVICE: [
         _BF("on",     "dryer_rack_on",  "Rack Dry",      BinarySensorDeviceClass.RUNNING),
@@ -117,29 +120,29 @@ _STANDARD_BINARY_SPECS: dict[str, list[_BF]] = {
         _BF("pizzaDoneReminder",       "pzo_rem_done",   "Done Reminder",        None, "R"),
     ],
     DISH_CONFIG_V1_SERVICE: [
-        _BF("disabled", "dish_cfg_disabled", "Dish Config Disabled", BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled", "dish_cfg_disabled", "Dish Config Disabled", None, cat=EntityCategory.DIAGNOSTIC),
     ],
     DEMANDRESPONSE_EVENT_V1_SERVICE: [
-        _BF("disabled", "dr_event_disabled", "Demand Response Event Disabled", BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled", "dr_event_disabled", "Demand Response Event Disabled", None, cat=EntityCategory.DIAGNOSTIC),
     ],
     LAUNDRY_PRICEMENU_V1_SERVICE: [
-        _BF("disabled", "pricemenu_disabled", "Laundry Price Menu Disabled", BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled", "pricemenu_disabled", "Laundry Price Menu Disabled", None, cat=EntityCategory.DIAGNOSTIC),
     ],
     REMOTECYCLESELECTION_SERVICE: [
-        _BF("disabled", "rcs_disabled", "Remote Cycle Selection Disabled", BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled", "rcs_disabled", "Remote Cycle Selection Disabled", None, cat=EntityCategory.DIAGNOSTIC),
     ],
     DISHDRAWER_STATE_LEGACY_SERVICE: [
         _BF("canStart",     "ddr_can_start",     "Dishdrawer Can Start",    BinarySensorDeviceClass.RUNNING),
         _BF("remoteEnable", "ddr_remote_enable", "Dishdrawer Remote Enable",BinarySensorDeviceClass.CONNECTIVITY),
-        _BF("disabled",     "ddr_disabled",      "Dishdrawer Disabled",     BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled",     "ddr_disabled",      "Dishdrawer Disabled",     None, cat=EntityCategory.DIAGNOSTIC),
     ],
     DISHWASHER_STATE_LEGACY_SERVICE: [
-        _BF("disabled",   "dws_lg_disabled",    "Dishwasher Disabled",    BinarySensorDeviceClass.PROBLEM),
+        _BF("disabled",   "dws_lg_disabled",    "Dishwasher Disabled",    None, cat=EntityCategory.DIAGNOSTIC),
         _BF("bottleWash", "dws_lg_bottle_wash", "Dishwasher Bottle Wash", BinarySensorDeviceClass.RUNNING),
         _BF("steam",      "dws_lg_steam",       "Dishwasher Steam",       BinarySensorDeviceClass.RUNNING),
     ],
     DISHWASHER_CUSTOM_CYCLE_SERVICE: [
-        _BF("disabled", "dw_custom_cycle_disabled", "Custom Cycle Disabled", BinarySensorDeviceClass.PROBLEM,
+        _BF("disabled", "dw_custom_cycle_disabled", "Custom Cycle Disabled", None, cat=EntityCategory.DIAGNOSTIC,
             optional=True),
     ],
     COFFEEBREWER_V2_SERVICE: [
@@ -179,9 +182,12 @@ def _build_standard_binary_sensors(
                 hass, entry, device_id, service_id, f.label, f.key, f.dev_cls, uid,
             ))
         else:  # "F"
-            result.append(SmartHQDishwasherFaultBinarySensor(
+            entity = SmartHQDishwasherFaultBinarySensor(
                 hass, entry, device_id, service_id, f.label, f.key, f.dev_cls, uid,
-            ))
+            )
+            if f.cat is not None:
+                entity._attr_entity_category = f.cat
+            result.append(entity)
     return result
 
 

@@ -9,16 +9,27 @@ bottleWash and delayStart.
 
 GE publishes no format for the options in a command. They are sent with the
 cycle's dishwasher.mode.v1.set command, under the names the config and the
-state use; if the cloud refuses them, the user sees its answer.
+state use. The cloud checks a command against a schema it does not publish
+and answers a key it lacks with 400 "#/command: extraneous key [delayStart]
+is not permitted". delayStart was the only key it named when the cycle's
+options were sent with it, so the delay is left out, and no option is
+changed while the dishwasher counts down a delayed start the change could
+cancel. Any other key the cloud names this way is left out and the change
+sent again; if it refuses the changed option itself, the user sees its
+answer.
 """
 
 from __future__ import annotations
 
+import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .service_registry import DISHWASHER_STATE_V1_SERVICE
+from .service_registry import CYCLETIMER_SERVICE, DISHWASHER_STATE_V1_SERVICE
+
+_LOGGER = logging.getLogger(__name__)
 
 DISHWASHER_MODE_V1_SERVICE = "cloud.smarthq.service.dishwasher.mode.v1"
 
@@ -34,9 +45,9 @@ OPTION_TOGGLES: Dict[str, str] = {
     "steam": "Steam",
     "silverwareWash": "Silverware Jets",
 }
-# Sent as the dishwasher has it, so changing an option does not cancel a
-# delayed start.
-_KEPT = ("delayStart",)
+DELAY_DOMAIN = "cloud.smarthq.domain.delay"
+# The cloud's answer to a key the command schema lacks
+_EXTRANEOUS_KEY = re.compile(r"extraneous key \[([^\]]+)\]")
 
 _VALUE_NAMES = {
     "addedheat": "Added Heat",
@@ -88,10 +99,24 @@ def choices(cycle: Dict[str, Any], key: str) -> List[str]:
     return [value for value in values if isinstance(value, str)]
 
 
+def delay_seconds_remaining(services: Dict[str, Any]) -> float:
+    """Seconds left before a delayed start, from the delay timer; 0 without one."""
+    for svc in services.values():
+        if (
+            isinstance(svc, dict)
+            and svc.get("serviceType") == CYCLETIMER_SERVICE
+            and svc.get("domainType") == DELAY_DOMAIN
+        ):
+            value = svc.get("secondsRemaining")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return value
+    return 0
+
+
 def option_parameters(state: Dict[str, Any], cycle: Dict[str, Any], change: Dict[str, Any]) -> Dict[str, Any]:
     """The options the cycle takes, as the dishwasher has them, with the change applied."""
     params: Dict[str, Any] = {}
-    for key in (*OPTION_CHOICES, *OPTION_TOGGLES, *_KEPT):
+    for key in (*OPTION_CHOICES, *OPTION_TOGGLES):
         if key in change:
             params[key] = change[key]
         elif key in state and cycle_accepts(cycle, key):
@@ -110,12 +135,24 @@ async def async_send_options(
     key = next(iter(change))
     if not cycle_accepts(cycle, key):
         raise HomeAssistantError(f"The current cycle has no {name} option.")
+    if delay_seconds_remaining(services) > 0:
+        raise HomeAssistantError(
+            f"The dishwasher is waiting for a delayed start, and changing {name} now could cancel it."
+        )
     if client is None:
         raise HomeAssistantError("SmartHQ is not connected.")
-    try:
-        await client.async_set_dishwasher_mode(
-            device_id, cycle_sid, cycle.get("domainType") or "",
-            options=option_parameters(state, cycle, change),
-        )
-    except Exception as err:  # noqa: BLE001 - shown to the user as is
-        raise HomeAssistantError(f"The dishwasher did not take the {name} change: {err}") from err
+    params = option_parameters(state, cycle, change)
+    while True:
+        try:
+            await client.async_set_dishwasher_mode(
+                device_id, cycle_sid, cycle.get("domainType") or "", options=params,
+            )
+            return
+        except Exception as err:  # noqa: BLE001 - shown to the user as is
+            refused = set(_EXTRANEOUS_KEY.findall(str(err))) & set(params)
+            if not refused or key in refused:
+                raise HomeAssistantError(f"The dishwasher did not take the {name} change: {err}") from err
+            # Each pass drops a key, so this ends.
+            _LOGGER.warning("Sending the dishwasher option change again without %s, which SmartHQ refuses",
+                            sorted(refused))
+            params = {k: v for k, v in params.items() if k not in refused}
